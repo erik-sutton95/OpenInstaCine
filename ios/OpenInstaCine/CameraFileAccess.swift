@@ -2,6 +2,7 @@ import Foundation
 import Insta360Apple
 import Insta360Protocol
 import OpenCineAppKit
+import OpenCineCore
 
 /// Whether this connection can fetch the camera's file bytes over HTTP: clip playback, originals,
 /// photo originals, Save and Share. Listing, metadata and thumbnails travel the control link and
@@ -42,18 +43,20 @@ enum CameraFileAccess: Equatable {
         return .init(download: held.download ?? true, share: held.share ?? true, delete: deletes && deletable == true)
     }
 
-    /// What the operator reads where a file action cannot run.
-    var message: String? {
+    /// What the operator reads where a file action cannot run. A computer cannot join the
+    /// camera's own Wi-Fi, so it is not told to.
+    func message(host: HostDevice) -> String? {
         let stillWorks = "Browsing and thumbnails still work."
         switch self {
         case .available:
             return nil
         case .setupNetwork(let network, let hotspot):
             let place = hotspot ? "the hotspot" : network.map { "“\($0)”" } ?? "this network"
-            return "Clips on the camera play over Camera Wi-Fi. On \(place) the Luna doesn’t share its files. "
-                + stillWorks
+            let refusal = "On \(place) the Luna doesn’t share its files with \(host.thisDevice)."
+            let advice = host.isComputer ? "" : "Clips on the camera play over Camera Wi-Fi. "
+            return advice + refusal + " " + stillWorks
         case .refused:
-            return "The Luna isn’t sharing its files right now. " + stillWorks
+            return "The Luna isn’t sharing its files with \(host.thisDevice) right now. " + stillWorks
         }
     }
 }

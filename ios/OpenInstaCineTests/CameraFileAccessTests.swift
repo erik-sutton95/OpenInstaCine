@@ -2,6 +2,7 @@ import Foundation
 import Insta360Apple
 import Insta360Protocol
 import OpenCineApple
+import OpenCineCore
 import OpenCineMedia
 import XCTest
 import os
@@ -29,19 +30,23 @@ import os
             .setupNetwork(network: "Home", hotspot: false), "The route explains a refusal on a setup's network")
     }
 
-    func testTheMessageNamesTheSetupAndMakesNoRouteClaimForARefusal() {
-        XCTAssertNil(CameraFileAccess.available.message)
-        XCTAssertEqual(CameraFileAccess.setupNetwork(network: "Home", hotspot: false).message,
-            "Clips on the camera play over Camera Wi-Fi. On “Home” the Luna doesn’t share its files. Browsing and thumbnails still work.")
-        XCTAssertEqual(CameraFileAccess.setupNetwork(network: "Erik’s iPhone", hotspot: true).message,
-            "Clips on the camera play over Camera Wi-Fi. On the hotspot the Luna doesn’t share its files. Browsing and thumbnails still work.")
-        XCTAssertEqual(CameraFileAccess.setupNetwork(network: nil, hotspot: false).message,
-            "Clips on the camera play over Camera Wi-Fi. On this network the Luna doesn’t share its files. Browsing and thumbnails still work.")
-        XCTAssertEqual(CameraFileAccess.refused.message,
-            "The Luna isn’t sharing its files right now. Browsing and thumbnails still work.",
+    func testTheMessageNamesTheSetupAndTheDeviceAndNeverAdvisesAMacToJoinCameraWiFi() {
+        XCTAssertNil(CameraFileAccess.available.message(host: .iPhone))
+        XCTAssertEqual(CameraFileAccess.setupNetwork(network: "Home", hotspot: false).message(host: .iPhone),
+            "Clips on the camera play over Camera Wi-Fi. On “Home” the Luna doesn’t share its files with this iPhone. Browsing and thumbnails still work.")
+        XCTAssertEqual(CameraFileAccess.setupNetwork(network: "Home", hotspot: false).message(host: .mac),
+            "On “Home” the Luna doesn’t share its files with this Mac. Browsing and thumbnails still work.")
+        XCTAssertEqual(CameraFileAccess.setupNetwork(network: "Erik’s iPhone", hotspot: true).message(host: .iPhone),
+            "Clips on the camera play over Camera Wi-Fi. On the hotspot the Luna doesn’t share its files with this iPhone. Browsing and thumbnails still work.")
+        XCTAssertEqual(CameraFileAccess.setupNetwork(network: nil, hotspot: false).message(host: .iPad),
+            "Clips on the camera play over Camera Wi-Fi. On this network the Luna doesn’t share its files with this iPad. Browsing and thumbnails still work.")
+        XCTAssertEqual(CameraFileAccess.refused.message(host: .iPhone),
+            "The Luna isn’t sharing its files with this iPhone right now. Browsing and thumbnails still work.",
             "A refusal on the camera's own Wi-Fi makes no route claim")
         for access in [CameraFileAccess.setupNetwork(network: "Home", hotspot: false), .refused] {
-            XCTAssertFalse(access.message?.contains("\u{2014}") ?? true)
+            for host in [HostDevice.iPhone, .iPad, .mac] {
+                XCTAssertFalse(access.message(host: host)?.contains("\u{2014}") ?? true)
+            }
         }
     }
 

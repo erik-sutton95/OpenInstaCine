@@ -1,6 +1,8 @@
 import Foundation
 import Insta360Apple
 import Insta360Protocol
+import MonitorUI
+import OpenCineCore
 import OpenCineAppKit
 import OpenCineMedia
 import OpenInstaViewCore
@@ -198,7 +200,7 @@ extension CameraSession {
             refused: fileRefusals.refused(host: host, after: fileRefusalBaseline))
     }
     /// What the operator reads where a camera file action cannot run; nil while it can.
-    var cameraFileAccessMessage: String? { cameraFileAccess.message }
+    var cameraFileAccessMessage: String? { cameraFileAccess.message(host: HostDevice.current) }
     /// Clip, original and share bytes can come from the camera now.
     var canFetchCameraFiles: Bool { canReachCameraMedia && cameraFileAccess.allowsFileTransfer }
     /// Share and Save for one item over this connection (``CameraFileAccess/heldActions(onDevice:)``).
