@@ -1,6 +1,6 @@
 [versions]
 androidCompileSdk = "37"
-agp = "9.5.2"
+agp = "9.5.3"
 kotlin = "2.5.0"
 coroutines = "1.11.0"
 composeBom = "2026.12.00"
