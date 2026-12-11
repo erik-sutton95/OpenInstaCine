@@ -35,6 +35,12 @@ it.
    phone, tap **Allow** on its screen.
 5. Repeat for the other cameras. The network is chosen once per session.
 
+When the Lunas of the last Multiview are found nearby again, the **Add camera**
+tile also shows **Reconnect last cameras**. One tap adds each of them through the
+same steps as the list, into the tile it had (or the next free one). Its serial
+number must match the camera that was there last time, and a Luna another phone
+holds is not offered, so it is never taken. Multiview still opens empty.
+
 Use WPA2 and, for a hotspot, the 2.4 GHz compatibility setting. On iPhone, enable
 **Allow Others to Join** and **Maximize Compatibility** under Personal Hotspot
 first. iOS and Android do not give apps the hotspot password: enter it once.
@@ -93,8 +99,21 @@ monitor's own (the volume-key shutter and Settings' shutter angle work as in a
 single-camera session), and Multiview stays the camera's repair owner while Live
 View borrows it. Tiles use the same shutter angle or speed setting as Live View.
 
-Layout (Grid or Center stage), the selected main camera and Fit/Fill are
-remembered on this device.
+**LAYOUT** opens the layout picker: **Center stage** (one large picture and the
+others in a strip), **Side by side** (two cameras, each 16:9; stacked in
+portrait) and **2 × 2**. A layout with fewer tiles than the cameras on the stage
+is shown but cannot be chosen. If Reconnect last cameras brings back more
+cameras than the layout shows, Multiview changes to 2 × 2 so every camera stays
+on screen.
+
+To put cameras in A, B, C order, press and hold a tile, then drag it onto another
+tile: the two trade places, and the letters follow the tiles. Under Center stage,
+dragging a camera onto the large picture makes it the main camera. With
+VoiceOver or TalkBack, a tile's **Move earlier** and **Move later** actions do
+the same. Add camera fills the first empty tile in that order.
+
+The layout, tile order, the selected main camera and Fit/Fill are remembered on
+this device.
 
 ## Recovery
 
