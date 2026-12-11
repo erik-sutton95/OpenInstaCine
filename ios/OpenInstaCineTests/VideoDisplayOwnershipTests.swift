@@ -442,7 +442,8 @@ final class VideoDisplayOwnershipTests: XCTestCase {
         context.scaleBy(x: 1, y: -1)
         context.draw(image, in: CGRect(x: 0, y: 0, width: 360, height: 220))
         func blue(_ x: Int, _ y: Int) -> UInt8 { rgba[(y * 360 + x) * 4 + 2] }
-        XCTAssertTrue((95...110).contains(blue(32, 32)))
+        // OpenCine's default matte is 50% black, so the exterior blue reads about 127.
+        XCTAssertTrue((120...135).contains(blue(32, 32)))
         XCTAssertGreaterThan(blue(180, 110), 240)
         XCTAssertGreaterThan(blue(180, 22), 240)
         XCTAssertGreaterThan(blue(30, 110), 240)

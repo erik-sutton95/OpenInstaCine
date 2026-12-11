@@ -728,11 +728,15 @@ final class LiveAssistStateOwnershipTests: XCTestCase {
         let restored = LiveAssistState(looks: MonitorLUTLooks(), storage: storage, keys: keys,
             cleanPinCases: LiveAssistTool.cleanPinCases)
         XCTAssertEqual(storage.data(forKey: keys.assist), legacy, "Opening must not rewrite the historical blob")
-        // Fields added after this blob (OpenCine's safe-area guides) re-encode at their defaults;
-        // every historical field must still round-trip byte for byte.
+        // Fields added after this blob (OpenCine's safe areas, guide style and 4x4 grid, peaking
+        // percent and mono background, mid-grey zebra target, split divider and scope opacity)
+        // re-encode at their defaults; every historical field must still round-trip byte for byte.
         var reencoded = try XCTUnwrap(JSONSerialization.jsonObject(
             with: XCTUnwrap(restored.encodedSnapshot())) as? [String: Any])
-        XCTAssertNotNil(reencoded.removeValue(forKey: "guideSafeAreas"))
+        for added in ["guideSafeAreas", "guideStyle", "gridFourByFour", "peakingSensitivityPercent",
+                      "peakingMonoBackground", "zebraMidtoneTarget", "splitBoundary", "scopeOpacity"] {
+            XCTAssertNotNil(reencoded.removeValue(forKey: added), added)
+        }
         XCTAssertEqual(try JSONSerialization.data(withJSONObject: reencoded, options: [.sortedKeys]), canonicalLegacy)
         XCTAssertEqual(restored.guideSafeAreas, .standard)
         XCTAssertTrue(restored.instantReview)
