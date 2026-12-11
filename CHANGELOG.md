@@ -4,6 +4,14 @@
 
 ### Added
 
+- iOS and Android: Multiview's LAYOUT button opens a layout picker with Center stage, Side by
+  side (two cameras, each 16:9) and 2 × 2, in place of the Grid and Center stage toggle. Press,
+  hold and drag a tile onto another to trade places; the letters follow the tiles, and the order
+  is kept for the next Multiview (OpenCine #482). Untested on hardware.
+- iOS and Android: when the Lunas of the last Multiview are found again, the Add camera tile
+  offers Reconnect last cameras. It adds each into its old tile through the normal add, with the
+  same serial number check, and never takes a camera another phone holds. Multiview still opens
+  empty (OpenCine #447). Untested on hardware.
 - Mac: the module runs optimized for Mac, so text and controls show at normal Mac size instead of
   the whole window scaled to 77 %. In the dock the picture is centred below the status row with no
   dark band above it, a window stays at least 800 by 600, and the scroll wheel steps ISO, shutter,
