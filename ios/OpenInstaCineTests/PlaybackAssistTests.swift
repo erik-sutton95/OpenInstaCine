@@ -767,7 +767,7 @@ final class LiveAssistStateOwnershipTests: XCTestCase {
         XCTAssertEqual(state.crushClipCompensation, .zero)
         XCTAssertEqual(LiveAssistTool.toolbarCases.count, 17)
         XCTAssertEqual(LiveAssistTool.settingsCases.count, 18)
-        XCTAssertEqual(MonitorAssistTool.allCases.count, 18)
+        XCTAssertEqual(MonitorAssistTool.allCases.count, 19)
     }
     private func canonical(_ data: Data) throws -> Data {
         try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: data), options: [.sortedKeys])
