@@ -266,6 +266,7 @@ class AppModel(
     init {
         session.gimbalRamp = gimbalRamp
         session.gimbalDoubleTap = gimbalDoubleTap
+        if (!isBorrowed) session.teachControlsAvailable = ::canDriveGimbalPad
     }
     val dispLive: PocketDispChrome get() = operatorSession.live
     val dispClean: PocketDispChrome get() = operatorSession.clean
@@ -590,6 +591,7 @@ class AppModel(
     override val labelProfile get() = session.profile.labels
     override val waypointWideHFovDeg get() = SHELL_WAYPOINT_WIDE_HFOV_DEG
     override val connectedCameraId get() = session.connectedCamera?.id
+    override val teachRepeat get() = session.teachRepeat.takeIf { !isBorrowed && session.hasGimbal }
     override val phase get() = session.phase
     override val phaseFlow get() = session.phaseFlow
     override val gimbalMode get() = session.gimbalMode

@@ -93,6 +93,9 @@ The Luna reports no metered EV, so the EV meter reads the picture
 Programmed A, B and C moves use the gimbal's absolute angle, read every 100 ms,
 with the shared Motion Control drawer.
 
+[Phone Control](../../devices/luna-ultra/controls/#recording-a-motion-path)
+lets you steer by turning your phone and save a move for delayed or remote playback.
+
 ## How Swift reaches Android
 
 The shared monitor core is Swift, cross-compiled for `aarch64-unknown-linux-android29`
