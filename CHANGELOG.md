@@ -4,6 +4,10 @@
 
 ### Added
 
+- Experimental Phone Control for Luna Ultra on iOS and Android. Turn or tilt
+  the phone to steer and save a pan and tilt move for delayed or gamepad
+  playback. Zoom stays manual. Timing depends on camera response.
+
 - iOS and Android: Multiview's LAYOUT button opens a layout picker with Center stage, Side by
   side (two cameras, each 16:9) and 2 × 2, in place of the Grid and Center stage toggle. Press,
   hold and drag a tile onto another to trade places; the letters follow the tiles, and the order

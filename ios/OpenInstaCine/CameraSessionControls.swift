@@ -817,6 +817,7 @@ extension CameraSession {
             return
         }
         // The operator's stick always wins over an aim or a programmed move.
+        teachRepeat.cancel()
         if x != 0 || y != 0 {
             stopGimbalAim()
             if gimbalMoveRunning { cancelProgrammedMove() }
@@ -839,6 +840,7 @@ extension CameraSession {
     }
 
     func endGimbalStick(cancelMove: Bool = false) {
+        if cancelMove { teachRepeat.cancel() }
         guard gimbalStick.isHeld else { return }
         gimbalStick.reset()
         motion.endHold()
@@ -858,6 +860,7 @@ extension CameraSession {
     /// relative, so the target is the current handle pitch minus the head's IMU
     /// gravity pitch.
     func levelGimbalToWorld(refine: Bool = true) {
+        if refine { teachRepeat.cancel() }
         let now = ProcessInfo.processInfo.systemUptime
         guard let reading = gimbalAngle, now - reading.at <= 0.5,
             let imuAt = lastIMUAt, now - imuAt <= 0.3, gimbalPose.sampleCount > 0
@@ -875,7 +878,7 @@ extension CameraSession {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.5))
             guard let self, self.gimbalAim == nil, !self.gimbalStick.isHeld, !self.gimbalMoveRunning,
-                abs(self.gimbalPose.pitchDeg) > 0.3
+                !self.teachRepeat.active, abs(self.gimbalPose.pitchDeg) > 0.3
             else { return }
             self.levelGimbalToWorld(refine: false)
         }
@@ -916,14 +919,25 @@ extension CameraSession {
                 if case .live = self.phase, self.hasControlLink, !self.isSteeringHead {
                     await self.readGimbalAngle()
                 }
-                try? await Task.sleep(for: Self.gimbalAnglePollInterval)
+                try? await Task.sleep(for: self.teachStream?.sending == true
+                    ? Self.gimbalSetInterval : Self.gimbalAnglePollInterval)
             }
         }
     }
 
     @discardableResult
     func readGimbalAngle(timeout: Duration = .seconds(1)) async -> LunaGimbalAngle? {
+        // Never reuse a late reply from an old control epoch as a new calibration.
+        let binding = teachStream?.source.isCurrent() == true
+            ? teachStream : programmedMoveSource().map { LunaTeachStream($0) }
+        let requestedAt = MonotonicInstant.now()
         guard let angle = await motion.readAngle(timeout: timeout) else { return nil }
+        if !Task.isCancelled, let binding, binding.source.isCurrent() {
+            if binding !== teachStream { teachRepeat.cancel() }
+            binding.pose = motion.latestPose
+            binding.pose.observedAt = requestedAt
+            teachStream = binding
+        }
         gimbalAngle = (angle, ProcessInfo.processInfo.systemUptime)
         return angle
     }
@@ -954,7 +968,8 @@ extension CameraSession {
         #if DEBUG
             logIMU(samples)
         #endif
-        gimbalPose.ingest(samples, commanding: gimbalStick.isHeld || gimbalAim != nil || gimbalMoveRunning)
+        gimbalPose.ingest(samples, commanding: gimbalStick.isHeld || gimbalAim != nil || gimbalMoveRunning
+            || teachStream?.sending == true)
         lastIMUAt = ProcessInfo.processInfo.systemUptime
     }
 
@@ -1082,6 +1097,7 @@ extension CameraSession {
 
     func setGimbalMode(_ mode: GimbalMode) {
         guard canSetGimbalConfiguration else { return }
+        teachRepeat.cancel()
         let previous = gimbalMode
         pins.gimbalMode = CameraValuePin(mode, now: pinNow, settle: 3)
         gimbalMode = mode
@@ -1097,6 +1113,7 @@ extension CameraSession {
 
     func setGimbalSpeed(_ speed: GimbalSpeed) {
         guard canSetGimbalConfiguration else { return }
+        teachRepeat.cancel()
         let previous = gimbalSpeed
         pins.gimbalSpeed = CameraValuePin(speed, now: pinNow, settle: 3)
         gimbalSpeed = speed
@@ -1113,7 +1130,7 @@ extension CameraSession {
 
     // Head tracking: the shell hands over AirPods targets; `steerHeadTrack` follows them.
     func beginNativeHeadTrack() -> UInt64? {
-        guard canSetGimbalConfiguration, !gimbalStick.isHeld, !gimbalMoveRunning,
+        guard canSetGimbalConfiguration, !gimbalStick.isHeld, !gimbalMoveRunning, !teachRepeat.active,
             !isBrowsingMedia, !isLiveVideoStale, let live = freshGimbalWaypoint
         else { return nil }
         gimbalAimGeneration &+= 1
@@ -1364,6 +1381,7 @@ extension CameraSession {
             return
         }
         guard canSendControl else { return }
+        teachRepeat.cancel()
         faceBox = nil
         do {
             try subjectTracking.start(
