@@ -102,6 +102,9 @@ or Circle/B on a game controller does:
 and replays the move with a countdown, smoothing, loop, pause and stop. Zoom
 changes between points are refused.
 
+[Phone Control](../../devices/luna-ultra/controls/#recording-a-motion-path)
+lets you steer by turning your phone and save a move for delayed or remote playback.
+
 **AirPods head tracking** steers the gimbal from headphone motion. It drives the
 stick in a 30 Hz loop closed on the gimbal angle, which is smoother than
 streaming target angles. Pan tops out at about 63°/s; faster head turns trail.

@@ -7,6 +7,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import com.opencapture.opencine.cameracontrols.CaptureLists
+import com.opencapture.opencine.cameracontrols.TeachRepeatCamera
+import com.opencapture.opencine.cameracontrols.TeachRepeatController
 import com.opencapture.opencine.cameracontrols.commitZoomCycle
 import com.opencapture.opencine.cameracontrols.pendingZoom
 import com.opencapture.opencine.motion.GimbalProgram
@@ -54,6 +56,8 @@ import com.opencapture.opencine.appkit.MonitorControlModel
 import com.opencapture.opencine.appkit.MotionProgramSession
 import com.opencapture.opencine.appkit.diagnostics.ReliabilityCameraPathLease
 import com.opencapture.opencine.core.CameraCommandIntent
+import com.opencapture.opencine.core.MonotonicInstant
+import com.opencapture.opencine.core.ObservedValue
 import com.opencapture.opencine.core.MonitorLayoutCapabilities
 import com.opencapture.opencine.insta360.luna.LunaCameraSession
 import com.opencapture.opencine.insta360.luna.LunaConnectPort
@@ -321,6 +325,10 @@ class PocketCameraSession(
 
     // The shared owner owns the take; this adapter supplies one captured Luna connection/epoch.
     private val programmedMove = MotionProgramSession(scope)
+    internal var teachControlsAvailable: () -> Boolean = { false }
+    internal val teachRepeat = TeachRepeatController(appContext,
+        appContext.getSharedPreferences("openinstacine.motion", Context.MODE_PRIVATE),
+        keyPrefix = "OpenInstaCine.recordedMove.v1.") { bindTeachRepeat() }
     private var programSceneActive = true
     val gimbalMoveCountdown: StateFlow<Int?> = programmedMove.state.map { it.progress.countdown }
         .stateIn(scope, SharingStarted.Eagerly, null)
@@ -517,7 +525,10 @@ class PocketCameraSession(
                 if (value != ConnectionPhase.IDLE && value != ConnectionPhase.SCANNING && value != ConnectionPhase.FAILED && !incidentSessionActive) beginFeedIncidentSession()
                 if (value == ConnectionPhase.IDLE) releaseReportingCameraPath()
                 else if (value != ConnectionPhase.SCANNING && value != ConnectionPhase.FAILED) holdReportingCameraPath()
-                if (value != ConnectionPhase.LIVE) { cancelProgrammedMove(); retireNativeCaptureRequests(); cancelZoomWrites() }
+                if (value != ConnectionPhase.LIVE) {
+                    teachRepeat.cancel()
+                    cancelProgrammedMove(); retireNativeCaptureRequests(); cancelZoomWrites()
+                }
                 when (value) {
                     ConnectionPhase.LIVE -> {
                         holdsMonitor = true; resetFrameClock()
@@ -607,6 +618,7 @@ class PocketCameraSession(
             override fun connect(id: String, route: com.opencapture.opencine.insta360.luna.LunaRoute) {
                 holdReportingCameraPath()
                 retireRecovery()
+                teachRepeat.cancel()
                 cancelProgrammedMove()
                 requestedRoute = route
                 synchronized(recoveryFrameLock) {
@@ -649,6 +661,7 @@ class PocketCameraSession(
 
     fun attachSurface(surface: Surface?) = decoder.attachSurface(surface)
     fun disconnect() {
+        teachRepeat.cancel()
         retireNativeCaptureRequests()
         endFeedIncidentSession()
         retireRecovery()
@@ -660,6 +673,7 @@ class PocketCameraSession(
     }
     fun close() {
         if (closed) return
+        teachRepeat.cancel()
         retireNativeCaptureRequests()
         endFeedIncidentSession()
         releaseReportingCameraPath()
@@ -671,6 +685,7 @@ class PocketCameraSession(
         scope.cancel()
     }
     fun noteSceneBecameInactive() {
+        teachRepeat.cancel()
         programSceneActive = false; cancelProgrammedMove(); backend.sceneActive(false)
         feedIncidents?.recordBreadcrumb(FeedIncidentBreadcrumb(SystemClock.elapsedRealtime() / 1_000.0, FeedIncidentBreadcrumbKind.SCENE_ACTIVITY, "inactive"))
     }
@@ -1086,6 +1101,7 @@ class PocketCameraSession(
     }
     /** iOS `levelGimbalToWorld`: tilt the head to the horizon, keeping yaw; one refine pass from still. */
     fun levelGimbalToWorld(refine: Boolean = true) {
+        if (refine) teachRepeat.cancel()
         val angle = freshGimbalAngle(500)
         val head = controls?.gimbalHeadPitch
         if (angle == null || head == null) return presentControlNote(WorldLevelSnap.NO_LEVEL_DATA)
@@ -1097,7 +1113,8 @@ class PocketCameraSession(
         scope.launch {
             delay(2_500)
             val pitch = controls?.gimbalHeadPitch ?: return@launch
-            if (aimJob?.isActive != true && !motion.isHeld && !programmedMove.state.value.progress.running && abs(pitch) > 0.3) {
+            if (aimJob?.isActive != true && !motion.isHeld && !teachRepeat.active &&
+                !programmedMove.state.value.progress.running && abs(pitch) > 0.3) {
                 levelGimbalToWorld(refine = false)
             }
         }
@@ -1105,6 +1122,8 @@ class PocketCameraSession(
 
     // Absolute angle: GET_ANGLE every 100 ms while live (iOS `startGimbalAnglePoll`).
     private var gimbalAngle: Pair<CameraGimbalAngle, Long>? = null
+    private var angleSource: MotionProgramSession.Source? = null
+    private var teachPose: ObservedValue<GimbalWaypoint> = ObservedValue.unknown
     private var anglePollJob: Job? = null
     private var aimJob: Job? = null
     private fun freshGimbalAngle(maxAgeMs: Long) =
@@ -1114,12 +1133,26 @@ class PocketCameraSession(
         anglePollJob?.cancel()
         anglePollJob = scope.launch {
             while (isActive) {
-                motion.readAngle()?.let { gimbalAngle = it to SystemClock.elapsedRealtime() }
-                delay(100)
+                // A late GET_ANGLE must never calibrate the next connection or epoch.
+                val source = angleSource?.takeIf { it.isCurrent() } ?: programmedMoveSource()
+                val requestedAt = MonotonicInstant.now()
+                motion.readAngle()?.let {
+                    if (isActive && source != null && source.isCurrent()) {
+                        angleSource = source
+                        val reading = motion.poses.value
+                        teachPose = reading.value?.let { pose ->
+                            ObservedValue(pose, reading.origin, requestedAt, reading.validity, reading.precision)
+                        } ?: ObservedValue.unknown
+                    }
+                    gimbalAngle = it to SystemClock.elapsedRealtime()
+                }
+                delay(if (teachRepeat.active) LunaMotionService.PROGRAM_TIMING.targetInterval.inWholeMilliseconds else 100L)
             }
         }
     }
     private fun stopGimbalAngle() {
+        angleSource = null
+        teachPose = ObservedValue.unknown
         cancelProgrammedMove(); aimJob?.cancel()
         anglePollJob?.cancel(); anglePollJob = null; gimbalAngle = null
     }
@@ -1146,11 +1179,13 @@ class PocketCameraSession(
     }
     fun recenterGimbal() {
         if (!hasGimbal) return
+        teachRepeat.cancel()
         aimJob?.cancel()
         scope.launch { if (!motion.recenter()) presentControlNote("Recenter did not reach the camera.") }
     }
     fun flipGimbal() {
         if (!hasGimbal) return
+        teachRepeat.cancel()
         scope.launch { if (!motion.flip()) presentControlNote("Flip did not reach the camera.") }
     }
     fun updateGimbalStick(
@@ -1163,6 +1198,7 @@ class PocketCameraSession(
     ) {
         if (!hasGimbal) return
         // The operator's stick always wins over an aim or a programmed move.
+        teachRepeat.cancel()
         if (x != 0f || y != 0f) {
             aimJob?.cancel()
             if (programmedMove.state.value.progress.running) cancelProgrammedMove()
@@ -1183,6 +1219,7 @@ class PocketCameraSession(
     private fun canSetGimbalConfiguration() = hasGimbal && phase == ConnectionPhase.LIVE && !isBrowsingMedia
     fun setGimbalMode(mode: GimbalMode) {
         if (!canSetGimbalConfiguration()) return
+        teachRepeat.cancel()
         val previous = _gimbalMode.value
         pins.gimbalMode = pin(mode, SystemClock.elapsedRealtime(), 3_000)
         _gimbalMode.value = mode
@@ -1192,6 +1229,7 @@ class PocketCameraSession(
     }
     fun setGimbalSpeed(speed: GimbalSpeed) {
         if (!canSetGimbalConfiguration()) return
+        teachRepeat.cancel()
         val previous = _gimbalSpeed.value
         pins.gimbalSpeed = pin(speed, SystemClock.elapsedRealtime(), 3_000)
         _gimbalSpeed.value = speed
@@ -1232,6 +1270,30 @@ class PocketCameraSession(
         _gimbalProgram.update { GimbalProgram(durationAB = it.durationAB, durationBC = it.durationBC) }
     }
 
+    private fun programmedMoveSource(): MotionProgramSession.Source? {
+        val session = control.state.value.session as? LunaCameraSession ?: return null
+        val epoch = session.snapshots.value.epoch
+        val service = LunaMotionService.boundTo(session, scope) ?: return null
+        return MotionProgramSession.Source(service) {
+            val snapshot = session.snapshots.value
+            control.state.value.session === session && phase == ConnectionPhase.LIVE && programSceneActive &&
+                snapshot.epoch == epoch && snapshot.connection == com.opencapture.opencine.core.ConnectionState.Ready &&
+                snapshot.authority == com.opencapture.opencine.core.ControlAuthority.Owner
+        }
+    }
+
+    private fun bindTeachRepeat(): TeachRepeatCamera? {
+        val id = connectedCamera?.id ?: return null
+        val source = angleSource ?: return null
+        return LunaTeachCamera(id, source, scope, eligible = {
+            angleSource === source && connectedCamera?.id == id && teachControlsAvailable() &&
+                canSetGimbalConfiguration() && !multiviewMember && !closed && !isSessionRecoveryRunning &&
+                !isTrackingActive && !motion.isHeld && aimJob?.isActive != true &&
+                !programmedMove.state.value.progress.running && hasRecoveryPicture(0L)
+        }, pose = { source.motion.capabilities.feedback(teachPose, MonotonicInstant.now()) },
+            rejected = { teachRepeat.cancel() })
+    }
+
     /** iOS runProgrammedMove: shared timeline/scheduler, captured source and integration-owned wire values. */
     fun runProgrammedMove() {
         if (!hasGimbal || !programSceneActive) return
@@ -1241,17 +1303,9 @@ class PocketCameraSession(
         if (!canRunProgrammedMove || gimbalAngle == null) {
             return presentControlNote(if (take.canRun) GimbalHudCopy.POSE_NOT_READY else GimbalHudCopy.NEED_AB)
         }
-        val session = control.state.value.session as? LunaCameraSession
+        val source = programmedMoveSource()
             ?: return presentControlNote("Connect the camera to use its controls.")
-        val epoch = session.snapshots.value.epoch
-        val service = LunaMotionService.boundTo(session, scope)
-            ?: return presentControlNote("Connect the camera to use its controls.")
-        val source = MotionProgramSession.Source(service) {
-            val snapshot = session.snapshots.value
-            control.state.value.session === session && phase == ConnectionPhase.LIVE && programSceneActive &&
-                snapshot.epoch == epoch && snapshot.connection == com.opencapture.opencine.core.ConnectionState.Ready &&
-                snapshot.authority == com.opencapture.opencine.core.ControlAuthority.Owner
-        }
+        teachRepeat.cancel()
         _controlNote.value = null
         aimJob?.cancel()
         if (motion.isHeld) endGimbalStick()
@@ -1336,6 +1390,7 @@ class PocketCameraSession(
     fun startTracking(box: TrackingBox) {
         if (!can(CameraCapability.TRACKING)) return unavailable("Deep Track")
         if (box.isTooSmall) return presentControlNote("Frame Too Small")
+        teachRepeat.cancel()
         faceBox = null
         trackingRequest = box
         trackingRequestAt = SystemClock.elapsedRealtime()

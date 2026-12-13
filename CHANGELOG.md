@@ -4,6 +4,9 @@
 
 ### Added
 
+- Experimental Phone Control for Luna Ultra on iOS and Android. Turn or tilt
+  the phone to steer and save a pan and tilt move for delayed or gamepad
+  playback. Zoom stays manual. Timing depends on camera response.
 - iOS and Android: Settings, System, Help & Feedback has Request a feature, which opens a new idea in
   the project's GitHub Discussions.
 - iOS and Android: Multiview's LAYOUT button opens a layout picker with Center stage, Side by
