@@ -4,6 +4,8 @@
 
 ### Added
 
+- iOS and Android: Settings, System, Help & Feedback has Request a feature, which opens a new idea in
+  the project's GitHub Discussions.
 - iOS and Android: Multiview's LAYOUT button opens a layout picker with Center stage, Side by
   side (two cameras, each 16:9) and 2 × 2, in place of the Grid and Center stage toggle. Press,
   hold and drag a tile onto another to trade places; the letters follow the tiles, and the order
