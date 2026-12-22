@@ -180,3 +180,7 @@ Availability is announced on the
 
 If pairing or live view fails, tap **Report a problem** on the pairing screen or
 in **Operator Setup → System**. Technical details and a reply email are optional.
+
+To suggest an idea, tap **Operator Setup → System → Request a feature**. It opens
+a new idea in GitHub Discussions and needs a GitHub account. On the camera's own
+Wi-Fi the app asks before it leaves that network.

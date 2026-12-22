@@ -14,6 +14,9 @@ If pairing or live view fails, tap **Report a problem** on the pairing screen or
 in **Operator Setup → System**
 ([Troubleshooting](../../guides/troubleshooting/)).
 
+To suggest an idea, tap **Operator Setup → System → Request a feature**. It opens
+a new idea in GitHub Discussions and needs a GitHub account.
+
 ## Before pairing
 
 Force quit the Insta360 app on every phone near the camera. It can hold the

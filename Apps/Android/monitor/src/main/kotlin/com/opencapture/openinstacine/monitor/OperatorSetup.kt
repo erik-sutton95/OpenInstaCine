@@ -87,6 +87,7 @@ internal fun operatorSetupApp(model: AppModel) = OperatorSetupApp(
     cacheSource = { monitorSettingsCacheSource(model.mediaLibrary, model.mediaStorage, model.mediaCacheParent) },
     cameraPresets = model.cameraPresets,
     liveStream = { com.opencapture.opencine.appkitnative.liveStreamSettingsSource(model.liveStream) },
+    featureRequestUrl = OpenPocketCineLinks.FEATURE_REQUEST,
 )
 
 @Composable
