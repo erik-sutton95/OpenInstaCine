@@ -71,6 +71,7 @@
 
 ### Fixed
 
+- iOS: rebuilding the app's root view no longer starts another camera discovery session.
 - iOS: the whole Record all control in Multiview can be tapped, and nothing behind the open share
   popup takes touches.
 - Recording in I-Log with Color Recovery no longer stops the take: when the record start pauses
