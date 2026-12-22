@@ -45,8 +45,32 @@
   Android too. A nearby camera reads "Luna" plus its serial until it connects, since a Luna does not
   advertise its model.
 
+- iOS and Android: GUIDES adds 3:2, a custom ratio, frame scale, and opacity for the guides and the
+  mask. The main guide is solid and comparison guides are dashed. GRID adds 4x4, Desqueeze adds
+  1.25x, and Multiview has a GUIDES button that draws the frame guides on every tile.
+- iOS and Android: the midtone zebra can mark the recording curve's 18% grey (Midtone marks, Mid
+  grey), and LIGHTS shows the clip lamps, the balance bars or both.
+- iOS and Android: scopes have an Opacity setting, pinch to resize and double-tap to reset, and the
+  histogram can shade safe crush, middle gray and safe clip.
+- iOS and Android: ROT in the tool tray holds the screen's rotation without locking the controls.
+- iOS and Android: in playback, a rotate button turns the clip a quarter per tap, 100p and 120p clips
+  can also preview at 48 to 60 fps, photos zoom to 8x, and Clip information shows the bit rate (and
+  the codec on Android).
+
+### Changed
+
+- iOS and Android: false color and zebra take turns, so turning one on turns the other off.
+- iOS and Android: peaking has a 0 to 100% sensitivity slider instead of three steps, and a Mono
+  background switch. iOS also adds Yellow.
+- iOS and Android: the LUT split line can be moved with the Divider slider, from 5 to 95%.
+- iOS and Android: Low Power Mode and battery saver slow the scopes only, never the picture.
+- iOS and Android: the record time left reads in hours from one hour up, for example 1h25m.
+- iPad: a narrow window in Split View or Slide Over gets the phone layout.
+
 ### Fixed
 
+- iOS: the whole Record all control in Multiview can be tapped, and nothing behind the open share
+  popup takes touches.
 - Recording in I-Log with Color Recovery no longer stops the take: when the record start pauses
   the camera's picture, the app keeps asking for a fresh picture instead of restarting live (which
   ended the recording and dropped back to monitoring). Live is restarted during a take only after
