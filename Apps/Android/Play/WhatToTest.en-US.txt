@@ -1,18 +1,18 @@
 New and changed
 
-- Go live streams the monitor picture to Twitch, YouTube, Facebook, Instagram or a Custom server over a Wi-Fi or hotspot setup. Set it up in Settings > Sharing > Live stream.
-- Hold the zoom chip for one zoom panel: a ruler for smooth zoom, three presets and a preset ramp. Go live now sits under the timecode, and the chip reads up to 15x.
-- Multiview shows up to four Lunas on one shared network. Camera presets save exposure and white balance, and the lock button also holds rotation.
+- Go live streams the monitor to Twitch, YouTube, Facebook, Instagram or a Custom server over a Wi-Fi or hotspot setup (Settings > Sharing > Live stream). Hold the zoom chip for the new zoom panel.
+- Multiview shows up to four Lunas, with a LAYOUT picker, GUIDES and Reconnect last cameras. Camera presets save exposure and white balance. Multiview is not yet tested with cameras.
+- Assists: a custom guide ratio, a 4x4 grid, Mid grey zebra, a peaking sensitivity slider, and scopes you pinch to resize. False color and zebra now take turns.
 
 Fixes
 
+- Recording in I-Log with Color Recovery no longer stops the take.
 - On Luna firmware 1.2.7, a Wi-Fi or hotspot setup keeps the camera on the network: no picture drop every couple of minutes, and Go live keeps its bitrate.
-- Zoom preset ramps move smoothly, and a zoom step the camera misses no longer stops the ramp or says Zoom was not applied.
-- Long programmed gimbal moves no longer stop partway with Programmed move was not applied.
+- Zoom preset ramps move smoothly, and long programmed gimbal moves no longer stop partway.
 - A Wi-Fi or hotspot setup connects to the Luna you chose when other cameras share the network.
 
 What to test
 
-- On a Wi-Fi or hotspot setup, save a stream key in Settings > Sharing > Live stream, Go live for 10 minutes, then Stop. The picture and stream stay up.
-- Hold the zoom chip: drag the ruler, save three presets, set a ramp and tap between presets. The zoom moves smoothly up to 15x.
-- Save a camera preset in Settings > Controls, change exposure and recall it. Lock the monitor in reverse landscape and turn the phone: it stays.
+- Record in I-Log with Color Recovery on for a few minutes. The take should run until you stop it.
+- On a Wi-Fi or hotspot setup, save a stream key, Go live for 10 minutes, then Stop. The picture and the stream should stay up.
+- With two Lunas: open Multiview, change LAYOUT, drag a tile onto another and record. With a Luna Pro: pair it and tell us what works, nobody has tried one yet.

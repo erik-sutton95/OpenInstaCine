@@ -80,8 +80,9 @@ Other Insta360 cameras are not supported.
 iPhone and iPad are the daily driver. Android has the monitor, assists, camera and gimbal control,
 Deep Track and playback. **iOS only today:** LUT bake on export, Frame.io upload, Apple Watch,
 AirPods head tracking and the flat I-Log preview. **Not on the Luna:** live audio control and
-meters (the camera sets audio on its own screen) and Multiview. Cameras › Add setup moves the
-Luna onto a router's Wi-Fi or this phone's hotspot (station mode) as in every OpenCine app.
+meters (the camera sets audio on its own screen). Cameras › Add setup moves the Luna onto a
+router's Wi-Fi or this phone's hotspot (station mode) as in every OpenCine app. Multiview shows up
+to four Lunas on such a network and is not yet tested with cameras.
 
 ## Install
 
