@@ -328,7 +328,7 @@ class PocketCameraSession(
     internal var teachControlsAvailable: () -> Boolean = { false }
     internal val teachRepeat = TeachRepeatController(appContext,
         appContext.getSharedPreferences("openinstacine.motion", Context.MODE_PRIVATE),
-        keyPrefix = "OpenInstaCine.recordedMove.v1.") { bindTeachRepeat() }
+        keyPrefix = "OpenInstaCine.recordedMove.v1.", bind = ::bindTeachRepeat)
     private var programSceneActive = true
     val gimbalMoveCountdown: StateFlow<Int?> = programmedMove.state.map { it.progress.countdown }
         .stateIn(scope, SharingStarted.Eagerly, null)
@@ -1132,7 +1132,7 @@ class PocketCameraSession(
         if (!can(CameraCapability.GIMBAL)) return
         anglePollJob?.cancel()
         anglePollJob = scope.launch {
-            while (isActive) {
+            pollLunaAngles(active = { teachRepeat.active }) {
                 // A late GET_ANGLE must never calibrate the next connection or epoch.
                 val source = angleSource?.takeIf { it.isCurrent() } ?: programmedMoveSource()
                 val requestedAt = MonotonicInstant.now()
@@ -1146,7 +1146,6 @@ class PocketCameraSession(
                     }
                     gimbalAngle = it to SystemClock.elapsedRealtime()
                 }
-                delay(if (teachRepeat.active) LunaMotionService.PROGRAM_TIMING.targetInterval.inWholeMilliseconds else 100L)
             }
         }
     }
@@ -1282,15 +1281,15 @@ class PocketCameraSession(
         }
     }
 
-    private fun bindTeachRepeat(): TeachRepeatCamera? {
+    private fun bindTeachRepeat(teaching: Boolean): TeachRepeatCamera? {
         val id = connectedCamera?.id ?: return null
         val source = angleSource ?: return null
-        return LunaTeachCamera(id, source, scope, eligible = {
+        return LunaTeachCamera(id, source, scope, teaching, eligible = {
             angleSource === source && connectedCamera?.id == id && teachControlsAvailable() &&
                 canSetGimbalConfiguration() && !multiviewMember && !closed && !isSessionRecoveryRunning &&
                 !isTrackingActive && !motion.isHeld && aimJob?.isActive != true &&
                 !programmedMove.state.value.progress.running && hasRecoveryPicture(0L)
-        }, pose = { source.motion.capabilities.feedback(teachPose, MonotonicInstant.now()) },
+        }, pose = { teachPose },
             rejected = { teachRepeat.cancel() })
     }
 

@@ -917,10 +917,12 @@ extension CameraSession {
                 guard let self else { return }
                 // Head tracking reads GET_ANGLE itself on every tick.
                 if case .live = self.phase, self.hasControlLink, !self.isSteeringHead {
-                    await self.readGimbalAngle()
+                    // Independent of the target loop. Leave room for a retry inside the
+                    // 300 ms freshness window, including the read already in flight at start.
+                    await self.readGimbalAngle(timeout: .milliseconds(100))
                 }
-                try? await Task.sleep(for: self.teachStream?.sending == true
-                    ? Self.gimbalSetInterval : Self.gimbalAnglePollInterval)
+                try? await Task.sleep(for: self.teachRepeat.active
+                    ? .milliseconds(10) : Self.gimbalAnglePollInterval)
             }
         }
     }
@@ -928,13 +930,15 @@ extension CameraSession {
     @discardableResult
     func readGimbalAngle(timeout: Duration = .seconds(1)) async -> LunaGimbalAngle? {
         // Never reuse a late reply from an old control epoch as a new calibration.
-        let binding = teachStream?.source.isCurrent() == true
-            ? teachStream : programmedMoveSource().map { LunaTeachStream($0) }
+        let binding = teachStream?.isCurrent == true ? teachStream : LunaTeachStream(self)
         let requestedAt = MonotonicInstant.now()
-        guard let angle = await motion.readAngle(timeout: timeout) else { return nil }
-        if !Task.isCancelled, let binding, binding.source.isCurrent() {
+        guard let angle = await motion.readAngle(timeout: timeout), !Task.isCancelled,
+            binding?.isCurrent != false else { return nil }
+        if let binding {
             if binding !== teachStream { teachRepeat.cancel() }
             binding.pose = motion.latestPose
+            // The stick model uses receipt time. Freshness counts the whole round trip.
+            binding.receivedAt = binding.pose.observedAt
             binding.pose.observedAt = requestedAt
             teachStream = binding
         }
@@ -1269,18 +1273,23 @@ extension CameraSession {
     }
 
     /// One immutable motion binding. Its wire service cannot look up a later backend session.
-    func programmedMoveSource() -> MotionProgramSession.Source? {
+    func gimbalConnection() -> (@MainActor @Sendable () -> LunaCameraSession?)? {
         guard let session = lunaSession, session.admitsControl else { return nil }
         let epoch = session.current.epoch
         let generation = connectGeneration
-        let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
-            guard let self else { return false }
-            return self.lunaSession === session && self.connectGeneration == generation
-                && self.phase == .live && self.gimbalControlSceneActive
-                && session.admitsControl && session.current.epoch == epoch
+        return { [weak self] in
+            guard let self, self.lunaSession === session, self.connectGeneration == generation,
+                self.phase == .live, session.admitsControl, session.current.epoch == epoch else { return nil }
+            return session
         }
-        let service = LunaMotionService(session: { isCurrent() ? session : nil })
-        return MotionProgramSession.Source(motion: service, isCurrent: isCurrent)
+    }
+
+    func programmedMoveSource() -> MotionProgramSession.Source? {
+        guard let connection = gimbalConnection() else { return nil }
+        let active: @MainActor @Sendable () -> LunaCameraSession? = { [weak self] in
+            self?.gimbalControlSceneActive == true ? connection() : nil
+        }
+        return MotionProgramSession.Source(motion: LunaMotionService(session: active), isCurrent: { active() != nil })
     }
 
     func restartProgrammedMove() {

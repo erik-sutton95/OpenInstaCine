@@ -224,7 +224,7 @@ final class CameraSession {
     var gimbalRamp: GimbalRamp = OperatorPrefs.gimbalRamp
     var gimbalDoubleTap: GimbalDoubleTap = OperatorPrefs.gimbalDoubleTap
     var gimbalProgram = GimbalProgram()
-    let teachRepeat = TeachRepeatController(storage: .standard, keyPrefix: "OpenInstaCine.recordedMove.")
+    let teachRepeat = TeachRepeatController(storage: .standard, keyPrefix: "OpenInstaCine.recordedMove.v1.")
     @ObservationIgnored var teachStream: LunaTeachStream?
     var programmedMoveState = MotionProgramSession.State()
     var gimbalMoveRunning: Bool { programmedMoveState.progress.running }

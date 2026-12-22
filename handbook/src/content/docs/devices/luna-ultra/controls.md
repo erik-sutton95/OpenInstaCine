@@ -126,9 +126,11 @@ The REC prompt keeps the saved move and selected delay visible when you return.
 If it opens while you're capturing a path, steering stops. Choose **Save**
 to keep a valid take or **Cancel** to keep your previous move.
 
-Try a slow pan with a pause first. Luna replans each target, so speed changes
-can look uneven and timing can drift. This experimental mode still needs
-physical testing on both platforms.
+Steering and recording use the virtual stick with measured angle feedback.
+The app reads angles independently of the stick and stops if feedback is
+older than 300 ms. Replay uses SET_ANGLE. Try a slow pan with a pause first.
+Luna replans each replay target, so speed changes can look uneven and timing
+can drift. This experimental mode still needs physical testing on both platforms.
 
 ## Deep Track
 
