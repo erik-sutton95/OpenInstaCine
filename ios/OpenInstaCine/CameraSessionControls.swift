@@ -817,6 +817,7 @@ extension CameraSession {
             return
         }
         // The operator's stick always wins over an aim or a programmed move.
+        teachRepeat.cancel()
         if x != 0 || y != 0 {
             stopGimbalAim()
             if gimbalMoveRunning { cancelProgrammedMove() }
@@ -839,6 +840,7 @@ extension CameraSession {
     }
 
     func endGimbalStick(cancelMove: Bool = false) {
+        if cancelMove { teachRepeat.cancel() }
         guard gimbalStick.isHeld else { return }
         gimbalStick.reset()
         motion.endHold()
@@ -858,6 +860,7 @@ extension CameraSession {
     /// relative, so the target is the current handle pitch minus the head's IMU
     /// gravity pitch.
     func levelGimbalToWorld(refine: Bool = true) {
+        if refine { teachRepeat.cancel() }
         let now = ProcessInfo.processInfo.systemUptime
         guard let reading = gimbalAngle, now - reading.at <= 0.5,
             let imuAt = lastIMUAt, now - imuAt <= 0.3, gimbalPose.sampleCount > 0
@@ -875,7 +878,7 @@ extension CameraSession {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.5))
             guard let self, self.gimbalAim == nil, !self.gimbalStick.isHeld, !self.gimbalMoveRunning,
-                abs(self.gimbalPose.pitchDeg) > 0.3
+                !self.teachRepeat.active, abs(self.gimbalPose.pitchDeg) > 0.3
             else { return }
             self.levelGimbalToWorld(refine: false)
         }
@@ -914,16 +917,31 @@ extension CameraSession {
                 guard let self else { return }
                 // Head tracking reads GET_ANGLE itself on every tick.
                 if case .live = self.phase, self.hasControlLink, !self.isSteeringHead {
-                    await self.readGimbalAngle()
+                    // Independent of the target loop. Leave room for a retry inside the
+                    // 300 ms freshness window, including the read already in flight at start.
+                    await self.readGimbalAngle(timeout: .milliseconds(100))
                 }
-                try? await Task.sleep(for: Self.gimbalAnglePollInterval)
+                try? await Task.sleep(for: self.teachRepeat.active
+                    ? .milliseconds(10) : Self.gimbalAnglePollInterval)
             }
         }
     }
 
     @discardableResult
     func readGimbalAngle(timeout: Duration = .seconds(1)) async -> LunaGimbalAngle? {
-        guard let angle = await motion.readAngle(timeout: timeout) else { return nil }
+        // Never reuse a late reply from an old control epoch as a new calibration.
+        let binding = teachStream?.isCurrent == true ? teachStream : LunaTeachStream(self)
+        let requestedAt = MonotonicInstant.now()
+        guard let angle = await motion.readAngle(timeout: timeout), !Task.isCancelled,
+            binding?.isCurrent != false else { return nil }
+        if let binding {
+            if binding !== teachStream { teachRepeat.cancel() }
+            binding.pose = motion.latestPose
+            // The stick model uses receipt time. Freshness counts the whole round trip.
+            binding.receivedAt = binding.pose.observedAt
+            binding.pose.observedAt = requestedAt
+            teachStream = binding
+        }
         gimbalAngle = (angle, ProcessInfo.processInfo.systemUptime)
         return angle
     }
@@ -954,7 +972,8 @@ extension CameraSession {
         #if DEBUG
             logIMU(samples)
         #endif
-        gimbalPose.ingest(samples, commanding: gimbalStick.isHeld || gimbalAim != nil || gimbalMoveRunning)
+        gimbalPose.ingest(samples, commanding: gimbalStick.isHeld || gimbalAim != nil || gimbalMoveRunning
+            || teachStream?.sending == true)
         lastIMUAt = ProcessInfo.processInfo.systemUptime
     }
 
@@ -1082,6 +1101,7 @@ extension CameraSession {
 
     func setGimbalMode(_ mode: GimbalMode) {
         guard canSetGimbalConfiguration else { return }
+        teachRepeat.cancel()
         let previous = gimbalMode
         pins.gimbalMode = CameraValuePin(mode, now: pinNow, settle: 3)
         gimbalMode = mode
@@ -1097,6 +1117,7 @@ extension CameraSession {
 
     func setGimbalSpeed(_ speed: GimbalSpeed) {
         guard canSetGimbalConfiguration else { return }
+        teachRepeat.cancel()
         let previous = gimbalSpeed
         pins.gimbalSpeed = CameraValuePin(speed, now: pinNow, settle: 3)
         gimbalSpeed = speed
@@ -1113,7 +1134,7 @@ extension CameraSession {
 
     // Head tracking: the shell hands over AirPods targets; `steerHeadTrack` follows them.
     func beginNativeHeadTrack() -> UInt64? {
-        guard canSetGimbalConfiguration, !gimbalStick.isHeld, !gimbalMoveRunning,
+        guard canSetGimbalConfiguration, !gimbalStick.isHeld, !gimbalMoveRunning, !teachRepeat.active,
             !isBrowsingMedia, !isLiveVideoStale, let live = freshGimbalWaypoint
         else { return nil }
         gimbalAimGeneration &+= 1
@@ -1252,18 +1273,23 @@ extension CameraSession {
     }
 
     /// One immutable motion binding. Its wire service cannot look up a later backend session.
-    func programmedMoveSource() -> MotionProgramSession.Source? {
+    func gimbalConnection() -> (@MainActor @Sendable () -> LunaCameraSession?)? {
         guard let session = lunaSession, session.admitsControl else { return nil }
         let epoch = session.current.epoch
         let generation = connectGeneration
-        let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
-            guard let self else { return false }
-            return self.lunaSession === session && self.connectGeneration == generation
-                && self.phase == .live && self.gimbalControlSceneActive
-                && session.admitsControl && session.current.epoch == epoch
+        return { [weak self] in
+            guard let self, self.lunaSession === session, self.connectGeneration == generation,
+                self.phase == .live, session.admitsControl, session.current.epoch == epoch else { return nil }
+            return session
         }
-        let service = LunaMotionService(session: { isCurrent() ? session : nil })
-        return MotionProgramSession.Source(motion: service, isCurrent: isCurrent)
+    }
+
+    func programmedMoveSource() -> MotionProgramSession.Source? {
+        guard let connection = gimbalConnection() else { return nil }
+        let active: @MainActor @Sendable () -> LunaCameraSession? = { [weak self] in
+            self?.gimbalControlSceneActive == true ? connection() : nil
+        }
+        return MotionProgramSession.Source(motion: LunaMotionService(session: active), isCurrent: { active() != nil })
     }
 
     func restartProgrammedMove() {
@@ -1364,6 +1390,7 @@ extension CameraSession {
             return
         }
         guard canSendControl else { return }
+        teachRepeat.cancel()
         faceBox = nil
         do {
             try subjectTracking.start(

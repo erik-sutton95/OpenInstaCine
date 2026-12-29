@@ -1,8 +1,8 @@
 New and changed
 
+- Phone Control (experimental): turn and tilt your phone to steer the Luna Ultra, or save a move with Record Move and replay it. Tap the crosshair above the joystick to start.
 - Go live streams the monitor to Twitch, YouTube, Facebook, Instagram or a Custom server over a Wi-Fi or hotspot setup (Settings > Sharing > Live stream). Hold the zoom chip for the new zoom panel.
-- Multiview shows up to four Lunas, with a LAYOUT picker, GUIDES and Reconnect last cameras. Camera presets save exposure and white balance. Multiview is not yet tested with cameras.
-- Assists: a custom guide ratio, a 4x4 grid, Mid grey zebra, a peaking sensitivity slider, and scopes you pinch to resize. False color and zebra now take turns.
+- Multiview for up to four Lunas (not yet tested with cameras), camera presets for exposure and white balance, and more guide, zebra, peaking and scope options.
 
 Fixes
 
@@ -13,6 +13,6 @@ Fixes
 
 What to test
 
-- Record in I-Log with Color Recovery on for a few minutes. The take should run until you stop it.
-- On a Wi-Fi or hotspot setup, save a stream key, Go live for 10 minutes, then Stop. The picture and the stream should stay up.
+- Phone Control: leave room around the gimbal, steer with the phone, then Record Move, replay it and stop halfway.
+- Record in I-Log with Color Recovery on, then Go live for 10 minutes on a Wi-Fi or hotspot setup. The take and the stream should run until you stop them.
 - With two Lunas: open Multiview, change LAYOUT, drag a tile onto another and record. With a Luna Pro: pair it and tell us what works, nobody has tried one yet.

@@ -99,6 +99,39 @@ The Insta360 POV Head Tracker accessory talks to the camera directly; the phone
 app never relays its attitude, and an iPhone cannot stand in for it. Absolute
 angle control makes that unnecessary.
 
+### Recording a motion path
+
+1. Mount the Luna Ultra on a tripod. Leave the handle fixed between takes.
+   Turn off Deep Track and, on iOS, AirPods head tracking. Hold your phone
+   steady and select **crosshair → Phone Control**. Turn or tilt to steer.
+   **Stop** ends steering without saving a move.
+2. To capture a move from the current framing, tap **Record Move**.
+   **Recenter** aims toward the center and makes your current grip neutral.
+3. Use **Stop & Save** to replace this camera's saved move. The phone saves
+   measured pan, tilt and timing for up to two minutes. Zoom stays manual.
+4. Start camera recording separately if you want a video. Choose **Now** or a
+   delay and tap **Play Move**. Reopen saved moves via **crosshair → Motion Control → Recorded Move**.
+   To start from inside the shot, pair a gamepad,
+   select **Arm R3**, then click the right stick. The selected delay begins
+   on that click. Keep the app open and the phone awake.
+5. After the delay the camera returns to the first framing, then replays the
+   move. Cancel on screen or click R3 again for a remote take. Moving the
+   gimbal stick also takes over. The camera can finish its last target.
+
+When the phone points straight up or down, pan holds until the phone can
+measure direction again. Tilt remains active.
+
+To film a saved move, start camera **REC** separately, then tap **Play Move**.
+The REC prompt keeps the saved move and selected delay visible when you return.
+If it opens while you're capturing a path, steering stops. Choose **Save**
+to keep a valid take or **Cancel** to keep your previous move.
+
+Steering and recording use the virtual stick with measured angle feedback.
+The app reads angles independently of the stick and stops if feedback is
+older than 300 ms. Replay uses SET_ANGLE. Try a slow pan with a pause first.
+Luna replans each replay target, so speed changes can look uneven and timing
+can drift. This experimental mode still needs physical testing on both platforms.
+
 ## Deep Track
 
 | UI | Wire |

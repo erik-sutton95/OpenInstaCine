@@ -28,7 +28,10 @@ import os
 final class CameraSession {
     var phase: ConnectionPhase = .idle {
         didSet {
-            if oldValue != phase { onChromePublished?() }
+            if oldValue != phase {
+                if phase != .live { teachRepeat.cancel() }
+                onChromePublished?()
+            }
         }
     }
     /// Watch relay and other chrome observers. Fires after a status publish or phase change.
@@ -221,6 +224,8 @@ final class CameraSession {
     var gimbalRamp: GimbalRamp = OperatorPrefs.gimbalRamp
     var gimbalDoubleTap: GimbalDoubleTap = OperatorPrefs.gimbalDoubleTap
     var gimbalProgram = GimbalProgram()
+    let teachRepeat = TeachRepeatController(storage: .standard, keyPrefix: "OpenInstaCine.recordedMove.v1.")
+    @ObservationIgnored var teachStream: LunaTeachStream?
     var programmedMoveState = MotionProgramSession.State()
     var gimbalMoveRunning: Bool { programmedMoveState.progress.running }
     var gimbalMovePaused: Bool { programmedMoveState.progress.paused }
@@ -626,6 +631,7 @@ final class CameraSession {
         gimbalAnglePoll?.cancel()
         gimbalAnglePoll = nil
         gimbalAngle = nil
+        teachStream = nil
         cancelProgrammedMove()
         gimbalProgram = GimbalProgram()
         controlBusy = false
