@@ -124,6 +124,8 @@ final class SavedCamerasMigrationTests: XCTestCase {
         let model = CamerasModel(
             integrations: [AppIntegration(LunaIntegration(port: port, now: { connectedAt }))],
             store: AppModel.camerasStore(defaults))
+        model.setDiscoveryActive(true)
+        defer { model.setDiscoveryActive(false) }
         model.rename(a, to: "Renamed")
         await model.forget(c)
         XCTAssertEqual(port.forgotten.map(\.uuidString), [c], "forget drops the camera's saved Wi-Fi")

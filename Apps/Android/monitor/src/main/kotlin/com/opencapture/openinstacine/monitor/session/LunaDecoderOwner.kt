@@ -3,6 +3,7 @@ package com.opencapture.openinstacine.monitor.session
 import android.os.SystemClock
 import android.view.Surface
 import com.opencapture.opencine.decoder.HevcDecoder
+import com.opencapture.opencine.insta360.luna.LunaBackend
 import com.opencapture.opencine.insta360.shell.CameraBackend
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +56,7 @@ internal class LunaDecoderOwner(
                 received(frame.timestampMicros)
                 val success = owner.admission.admit(unit, discontinuity = {
                     decoder.noteReferenceDiscontinuity()
+                    requestKeyframe(owner)
                     owner.picture.set(LunaPicture(owner.generation, decoder.beginPresentationProbe(), now))
                 }, decode = decoder::decode)
                 if (success && current(owner)) enqueued()
@@ -86,11 +88,17 @@ internal class LunaDecoderOwner(
         }
     }
 
+    private fun requestKeyframe(owner: Source) {
+        val generation = owner.generation ?: return
+        if (current(owner)) (backend as? LunaBackend)?.requestKeyframe(generation)
+    }
+
     fun repair() {
         val owner = source.get() ?: return
         worker.launch {
             if (current(owner) && snapshot()?.fresh(owner.generation, 0, SystemClock.elapsedRealtime()) != true) {
                 decoder.rebuildPresentation()
+                requestKeyframe(owner)
             }
         }
     }

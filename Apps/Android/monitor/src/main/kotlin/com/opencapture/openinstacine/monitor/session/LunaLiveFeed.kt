@@ -12,10 +12,8 @@ import kotlinx.coroutines.flow.flowOn
 
 internal data class SequencedFrame(val frame: EncodedVideoFrame, val sequence: Long)
 
-/**
- * The pinned port publishes synchronously from one receive loop. Do only the handoff there,
- * so MediaCodec backpressure is confined to the sequenced queue.
- */
+/** Preserve the TCP receive sequence through both lossy buffers. Local replay supplies no
+ * sequence, so stamp that source at the handoff to the decoder worker. */
 internal fun Flow<EncodedVideoFrame>.forDecoder(): Flow<SequencedFrame> = flow {
     var generation: Long? = null
     var sequence = 0L
@@ -24,7 +22,7 @@ internal fun Flow<EncodedVideoFrame>.forDecoder(): Flow<SequencedFrame> = flow {
             generation = frame.connectionGeneration
             sequence = 0L
         }
-        emit(SequencedFrame(frame, sequence++))
+        emit(SequencedFrame(frame, frame.sequence ?: sequence++))
     }
 }.buffer(8, BufferOverflow.DROP_OLDEST).flowOn(Dispatchers.Unconfined)
 
