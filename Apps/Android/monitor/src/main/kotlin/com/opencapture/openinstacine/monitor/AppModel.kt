@@ -1,5 +1,9 @@
 package com.opencapture.openinstacine.monitor
 
+import com.opencapture.opencine.appkit.AndroidHeadTrackSensorBackend
+import com.opencapture.opencine.appkit.HeadTrackCamera
+import com.opencapture.opencine.appkit.HeadphoneMotionBridge
+import com.opencapture.opencine.insta360.luna.LunaCameraSession
 import com.opencapture.opencine.cameracontrols.MonitorLegalPage
 import com.opencapture.opencine.appkit.MonitorOperatorSessionModel
 import androidx.compose.runtime.Composable
@@ -596,6 +600,24 @@ class AppModel(
     override val waypointWideHFovDeg get() = SHELL_WAYPOINT_WIDE_HFOV_DEG
     override val connectedCameraId get() = session.connectedCamera?.id
     override val teachRepeat get() = session.teachRepeat.takeIf { !isBorrowed && session.hasGimbal }
+
+    private val headBridge = HeadphoneMotionBridge(
+        host = HeadTrackCamera(
+            scope = scope,
+            canDrive = {
+                canDriveGimbalPad() && shell.state.value.sceneActive && liveChromeInteractive &&
+                    liveGimbalPanel == LiveGimbalPanel.NONE && !gimbalMoveRunning.value &&
+                    teachRepeat?.active != true && !session.isTrackingActive && session.hasRecoveryPicture(0L)
+            },
+            idlePose = { session.headTrackPose },
+            acquire = session::beginHeadTrack,
+            presentNote = session::presentControlNote,
+        ),
+        bounds = LunaCameraSession.MOTION.bounds,
+        backend = AndroidHeadTrackSensorBackend(appContext),
+    )
+    override val headTracking get() = headBridge.takeIf { teachRepeat != null }
+
     override val phase get() = session.phase
     override val phaseFlow get() = session.phaseFlow
     override val gimbalMode get() = session.gimbalMode
@@ -634,6 +656,7 @@ class AppModel(
     override fun handleGamepadAction(action: GamepadOperatorAction) = session.handleGamepadAction(action)
 
     internal fun operatorFocusLost() {
+        headBridge.onFocusLost()
         gimbalGamepad.noteBlocked(this)
         session.endGimbalStick()
         multiview?.tiles?.forEach { it.session.endGimbalStick() }
@@ -686,6 +709,7 @@ class AppModel(
     }
 
     override fun disconnect() {
+        headBridge.close()
         session.endGimbalStick()
         focusBoxLocked = false
         // A borrowed Live View's way out is back to its stage; the connection is the stage's.
@@ -760,6 +784,7 @@ class AppModel(
     }
 
     override fun close() {
+        headBridge.close()
         session.endGimbalStick()
         // A running stream ends before its picture tap closes; neither touches the camera.
         liveStream?.stop()
