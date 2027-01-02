@@ -5,6 +5,8 @@ import com.opencapture.openinstacine.monitor.session.LunaPictureWatchdog.Action
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -37,6 +39,18 @@ class LunaLiveFeedTest {
         testScheduler.runCurrent()
         assertEquals(listOf(0L) + (13L..20L), seen)
         collector.cancel()
+    }
+
+    @Test fun anUpstreamBufferGapCannotBeRenumberedAway() = runTest {
+        val first = unit(0).frame.copy(sequence = 0)
+        val third = unit(2).frame.copy(sequence = 2)
+        val arrived = flowOf(first, third).forDecoder().toList()
+        assertEquals(listOf(0L, 2L), arrived.map { it.sequence })
+        val gate = LunaFrameAdmission()
+        var losses = 0
+        assertTrue(gate.admit(arrived.first(), { losses++ }) { true })
+        assertFalse(gate.admit(arrived.last(), { losses++ }) { true })
+        assertEquals(1, losses)
     }
 
     @Test fun missingReferenceHoldsDependentsUntilAnIrapIsAccepted() {

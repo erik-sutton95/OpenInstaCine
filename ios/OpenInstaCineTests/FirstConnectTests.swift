@@ -90,8 +90,8 @@ final class FirstConnectTests: XCTestCase {
             CameraSoftAP.firstPictureStep(
                 videoPackets: 0, enableSends: 1, secondsSinceLastEnable: 2,
                 needsRecordingFormatPoke: true),
-            .pokeRecordingFormat,
-            "Pocket 3 black first picture: 1080 then boot 4K, not a second enable")
+            .wait,
+            "Live View recovery never mutates the camera recording format")
         XCTAssertEqual(
             CameraSoftAP.firstPictureStep(
                 videoPackets: 0, enableSends: 1, secondsSinceLastEnable: 2),

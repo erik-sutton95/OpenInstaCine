@@ -8,13 +8,15 @@ import OpenCineStreaming
 /// command.
 extension AppModel {
     func makeLiveStream() -> LiveStreamCoordinator {
-        LiveStreamCoordinator(host: LiveStreamHost(
+        var host = LiveStreamHost(
             keychainService: "com.opencapture.openinstacine.live-stream",
             route: { [weak self] in self?.liveStreamRoute },
             source: { [weak self] in self?.liveStreamSource },
             attachPicture: { [weak self] in self?.session.decoder.setCleanPictureTap($0) },
             // No permission gate of its own: the plain system request, after Go live is confirmed.
-            microphoneAccess: LiveStreamHost.systemMicrophoneAccess))
+            microphoneAccess: LiveStreamHost.systemMicrophoneAccess)
+        host.sourceID = { [weak self] in self?.session.connectedCamera?.id.uuidString }
+        return LiveStreamCoordinator(host: host)
     }
 
     /// The route only while this phone's own camera shows a live picture: the camera's Wi-Fi blocks
