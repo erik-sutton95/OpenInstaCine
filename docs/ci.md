@@ -12,8 +12,8 @@ platforms it touches; a skipped job counts as passed in the gate.
 | Job | Checks |
 | --- | --- |
 | Meta checks | pin drift warning, gitleaks, Sentry configuration, privacy tests, tester notes format, CI script tests (timing summary, Swift Android SDK install recovery, the iPad oracle's build wait), actionlint |
-| Native Swift/iOS | app Swift package, one `build-for-testing`, unit tests without rebuilding on one simulator (serial: `-parallel-testing-enabled NO`); SwiftPM and compilation caches from main. The job summary lists per-suite times for the package and unit tests |
-| Android | three parallel jobs: JVM tests (`:monitor:testDebugUnitTest`); debug build and lint (`:app:assembleDebug :app:lintDebug :monitor:lintDebug`); release bundle (`:app:verifyReleaseComponentRegistrars`: R8 release bundle and the registrar check). Together they schedule exactly the task graph of the former single Gradle step (1,335 tasks in `--dry-run`), and the gate fails if any of them fails. Each job installs the pinned NDK before Gradle (retried after a failed download) and its summary lists per-task times (`scripts/ci-gradle-task-timing.gradle`), and the JVM tests job per-suite times |
+| Native Swift/iOS | App Swift package, serial simulator unit tests from one `build-for-testing`, and an unsigned `OpenInstaCineMac` Catalyst build. Changes under `macos/` or to `scripts/macos-build.sh` trigger this job. It reuses SwiftPM and compilation caches from main and reports per-suite timings. |
+| Android | Three required jobs run in parallel. The JVM job runs `:monitor:testDebugUnitTest`, including simulated feed stress checks. The debug job runs `:app:assembleDebug :app:assembleDebugAndroidTest :monitor:assembleDebugAndroidTest :app:lintDebug :monitor:lintDebug`. The release job runs `:app:verifyReleaseComponentRegistrars` on the R8 bundle. Each job installs the pinned NDK and reports per-task timings. |
 | Shared conformance scenarios, iOS | the shared scenarios (`just conformance-ios`: gallery, share, confirmation cancel, chrome edit return, accessibility traversal and coverage) in `OpenInstaCineUIReview` on a private iPhone simulator with accessibility enabled (OpenCine `scripts/ios-private-simulator.py`); same paths as Native Swift/iOS |
 | Handbook | static site build |
 
@@ -21,6 +21,27 @@ No other simulator UI suite, iPad oracle, portrait header layout matrix
 (`MonitorPortraitHeaderClearanceTests`), OpenCine's own Insta360 tests (OpenCine CI runs them at
 the pin) or quarantined test runs here, and pull requests no longer
 have to edit tester notes (see Release time).
+
+### Physical Android feed stress
+
+CI builds the instrumentation APKs. The physical run is opt-in and moves the gimbal. On a
+dedicated phone, install the monitor test APK, open its launcher and pair one Luna. The test
+APK has its own saved cameras and permissions. Leave the camera idle with room for movement.
+
+```sh
+cd Apps/Android
+./gradlew :monitor:assembleDebugAndroidTest
+adb install -r -t monitor/build/outputs/apk/androidTest/debug/monitor-debug-androidTest.apk
+adb shell am start -n com.opencapture.openinstacine.monitor.test/com.opencapture.openinstacine.monitor.MainActivity
+# After pairing, run the five-minute test.
+adb shell am instrument -w -e opcStress 1 \
+  -e class com.opencapture.openinstacine.monitor.FeedStressTest#connectionUiAndControlsUnderPacketLoss \
+  com.opencapture.openinstacine.monitor.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The test first verifies an actual access-unit drop. Each scenario must then lose more units
+and recover a fresh picture within 16 seconds. Settings also requires camera confirmation
+of each ISO write. Reports live under `files/connection-stress/<run>/` in the test APK.
 
 ## Nightly tier: `.github/workflows/nightly.yml`
 
