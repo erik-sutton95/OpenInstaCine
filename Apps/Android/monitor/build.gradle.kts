@@ -78,6 +78,9 @@ android {
 
     sourceSets {
         getByName("main").resources.srcDir(stagedLegalResourcesDirectory)
+        // Exercise the physical feed probe with deterministic JVM inputs, outside the app.
+        getByName("test").kotlin.srcDir("src/sharedTest/kotlin")
+        getByName("androidTest").kotlin.srcDir("src/sharedTest/kotlin")
         getByName("androidTest").kotlin.srcDir(
             gradle.includedBuild("opencine").projectDir.resolve("appkit-native/src/cacheOwnerProof/kotlin"))
         getByName("main").jniLibs.directories.apply {
@@ -251,6 +254,7 @@ dependencies {
     androidTestImplementation(testFixtures("com.opencapture.opencine:core:0.1.0-SNAPSHOT"))
 
     testImplementation(libs.kotlin.test.junit)
+    testImplementation(testFixtures("com.opencapture.opencine:core:0.1.0-SNAPSHOT"))
     // Original cross-source calibration fixtures select DJI explicitly in tests only.
     testImplementation("com.opencapture.opencine:dji:0.1.0-SNAPSHOT")
     testImplementation(libs.json)
