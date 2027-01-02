@@ -44,7 +44,6 @@ import com.opencapture.opencine.vocabulary.SceneFacePolicy
 import com.opencapture.opencine.vocabulary.SessionRecoveryEpisode
 import com.opencapture.opencine.vocabulary.SessionRecoveryTrigger
 import com.opencapture.opencine.vocabulary.SessionRecoveryUi
-import com.opencapture.opencine.vocabulary.RecoveryPictureProof
 import com.opencapture.opencine.vocabulary.ShutterAngle
 import com.opencapture.opencine.vocabulary.TrackingBox
 import com.opencapture.opencine.vocabulary.TrackingHud
@@ -117,7 +116,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentHashMap
@@ -179,7 +177,7 @@ class PocketCameraSession(
     private var feedIncidents: com.opencapture.opencine.media.FeedIncidentSource? = null
     private var incidentSessionActive = false
     private val incidentRateSampler = FeedIncidentRateSampler()
-    private var closed = false
+    @Volatile private var closed = false
 
     // Reports stay held back from this session's connect attempt, through recovery and FAILED,
     // until it returns to IDLE, disconnects or closes; a retired facade only ends its own lease.
@@ -215,8 +213,29 @@ class PocketCameraSession(
     // the camera clock synced at live start (the backend). Before `init`: its collectors reset it.
     private val frameTimecode = LunaFrameTimecode()
 
-    val phase: ConnectionPhase get() = backend.phase.value
-    val phaseFlow: StateFlow<ConnectionPhase> get() = backend.phase
+    // LIVE in the transport lets the shell mount a surface. Only the presentation probe
+    // can promote that connection to PICTURE_READY.
+    private val _phase = MutableStateFlow(backend.phase.value)
+    val phaseFlow: StateFlow<ConnectionPhase> = _phase.asStateFlow()
+    val phase: ConnectionPhase get() = _phase.value
+    private val _videoState = MutableStateFlow(LunaVideoState.CONTROL_READY)
+    internal val videoState = _videoState.asStateFlow()
+    internal val hasLivePicture: Boolean
+        get() = isPictureReady(decoderOwner.snapshot(), SystemClock.elapsedRealtime())
+
+    private fun isPictureReady(picture: LunaPicture?, now: Long): Boolean {
+        if (phase != ConnectionPhase.LIVE || !motionSceneActive || closed) return false
+        val generation = backend.frameConnectionGeneration
+        // Local replay has no transport generation. It never completes recovery.
+        if (generation == null) return backend !is LunaConnectPort && decoder.hasPicture.value
+        return generation != retiredGeneration && picture?.fresh(generation, 0, now) == true
+    }
+
+    internal var presentationExpected = true
+        set(value) {
+            if (field && !value) pictureWatchdog.reset()
+            field = value
+        }
     val failure: StateFlow<String?> get() = backend.failure
     val radioOn: StateFlow<Boolean> get() = backend.radioOn
 
@@ -302,13 +321,22 @@ class PocketCameraSession(
                 snapshot.authority !is com.opencapture.opencine.core.ControlAuthority.Lease)) return null
         return NativeCaptureSource(session, snapshot.epoch, snapshot.authority, backend.frameConnectionGeneration, nativeCaptureLifetime)
     }
+    private var evOwner: (() -> Boolean)? = null
+    private var focusOwner: (() -> Boolean)? = null
+
     private fun retireChangedNativeCaptureSource() {
+        if (evOwner?.invoke() == false) { pins.ev = null; evOwner = null }
+        if (focusOwner?.invoke() == false) { pins.focus = null; focusOwner = null }
         val source = nativeCaptureSource()
         if (nativeFormatPin?.source != source) nativeFormatPin = null
         if (nativeColorPin?.source != source) nativeColorPin = null
     }
     private fun retireNativeCaptureRequests() {
         nativeCaptureLifetime += 1
+        evOwner = null
+        focusOwner = null
+        pins.ev = null
+        pins.focus = null
         nativeFormatPin = null; nativeColorPin = null; pins.faceMetering = null
     }
     private fun <T> nativeReadout(pin: NativeCapturePin<T>?, reported: T?, now: Long): Pair<T?, NativeCapturePin<T>?> {
@@ -375,8 +403,8 @@ class PocketCameraSession(
      * hotspot setup); `null` before any connect and for a backend that is not a Luna port. Live
      * streaming reads it with [cameraHost]; it never sends anything to the camera.
      */
-    @Volatile var requestedRoute: com.opencapture.opencine.insta360.luna.LunaRoute? = null
-        private set
+    @Volatile private var destination: LunaRecoveryTarget? = null
+    val requestedRoute get() = destination?.route
     /** Where the Luna backend reaches the camera now (its access point or a setup's address); `null` otherwise. */
     val cameraHost: String? get() = (backend as? com.opencapture.opencine.insta360.luna.LunaBackend)?.cameraHost
     /** iOS `supportsFocusMode`: AF-S, AF-C and Product Showcase (option 93). */
@@ -398,14 +426,14 @@ class PocketCameraSession(
             transfer = transfer,
             metering = when (_faceMetering.value) { true -> "face"; false -> "matrix"; null -> "unknown" },
         )
-    var videoPackets = 0
-    var accessUnits = 0
-    var framesEnqueued = 0
+    @Volatile var videoPackets = 0
+    @Volatile var accessUnits = 0
+    @Volatile var framesEnqueued = 0
     var droppedIncomplete = 0
     var decoderErrors = 0
-    var hasVideoFormat = false
+    @Volatile var hasVideoFormat = false
     var nalTypes = ""
-    var lastKeyframeAge = "—"
+    var lastKeyframeAge = "–"
     var holdsMonitor = false
 
     private val _recoveryState = MutableStateFlow<SessionRecoveryUi>(SessionRecoveryUi.Idle)
@@ -482,21 +510,26 @@ class PocketCameraSession(
     fun autoWhiteBalanceLock(status: CameraStatus = _status.value): Pair<Int, Int>? = null
     fun lockAutoWhiteBalance() = Unit
 
-    // Serialize source replacement/probe reset with queued frame admission.
-    private val recoveryFrameLock = Any()
-    @Volatile private var lastAccessUnitAt: Long? = null
-    @Volatile private var lastFrameGeneration: Long? = null
-    /** Current accepted encoded-frame source, read directly rather than from a coalesced UI projection. */
+    private val decoderOwner = LunaDecoderOwner(
+        backend, decoder, admitPacket = { debugVideoPacketAdmission?.invoke() != false },
+        received = { stamp ->
+            noteFrameClock(stamp)
+            videoPackets += 1
+            accessUnits += 1
+        },
+        enqueued = { framesEnqueued += 1; hasVideoFormat = true },
+    )
+    private val pictureWatchdog = LunaPictureWatchdog()
     val faceReadbackStreamGeneration: com.opencapture.opencine.core.StreamGeneration?
         get() {
-            val source = backend.frameConnectionGeneration ?: return null
-            return com.opencapture.opencine.core.StreamGeneration(source).takeIf { lastFrameGeneration == source }
+            val picture = decoderOwner.snapshot() ?: return null
+            if (picture.accessUnitAt == null) return null
+            return picture.generation?.let { com.opencapture.opencine.core.StreamGeneration(it) }
         }
-    @Volatile private var sourceProbeStartedAt: Long? = null
-    // The recovering camera and the frame source its current attempt opened.
-    private var recoveryCameraId: String? = null
-    @Volatile private var recoverySource: Long? = null
-    /** The shared recovery episode; transport, decoder and the picture gates stay here. */
+    private var recoveryTarget: LunaRecoveryTarget? = null
+    private var recoveryAttempt: LunaRecoveryAttempt? = null
+    private var retiredGeneration: Long? = null
+    /** The shared episode owns retry timing. This session owns the transport and picture proof. */
     private val recoveryEpisode =
         SessionRecoveryEpisode(
             scope = scope,
@@ -521,6 +554,7 @@ class PocketCameraSession(
         }
         scope.launch {
             backend.connected.collect { value ->
+                if (recoveryTarget?.let { it.camera != value?.id } == true) retireRecovery()
                 manualStick.revalidate()
                 connectedCamera = value?.let(::displayCamera)
                 joinedSSID = backend.joinedSSID.value
@@ -528,10 +562,15 @@ class PocketCameraSession(
         }
         scope.launch {
             backend.phase.collect { value ->
+                if (retiredGeneration != null && retiredGeneration == backend.frameConnectionGeneration &&
+                    value != ConnectionPhase.IDLE) return@collect
+                _phase.value = value
                 if (value != ConnectionPhase.IDLE && value != ConnectionPhase.SCANNING && value != ConnectionPhase.FAILED && !incidentSessionActive) beginFeedIncidentSession()
                 if (value == ConnectionPhase.IDLE) releaseReportingCameraPath()
                 else if (value != ConnectionPhase.SCANNING && value != ConnectionPhase.FAILED) holdReportingCameraPath()
                 if (value != ConnectionPhase.LIVE) {
+                    _videoState.value = LunaVideoState.CONTROL_READY
+                    pictureWatchdog.reset()
                     endGimbalStick()
                     teachRepeat.cancel()
                     cancelProgrammedMove(); retireNativeCaptureRequests(); cancelZoomWrites()
@@ -540,10 +579,7 @@ class PocketCameraSession(
                     ConnectionPhase.LIVE -> {
                         holdsMonitor = true; resetFrameClock()
                         startGimbalAnglePoll()
-                        // IA-366: a live picture reached outside the bounded episode (a resume
-                        // reconnect) clears the waiting "Camera disconnected" card, as the
-                        // phase-driven baseline did. A running episode publishes its own idle.
-                        if (retiresRecoveryOnLive(recoveryEpisode.isRunning)) retireRecovery()
+                        updatePictureState()
                     }
                     ConnectionPhase.FAILED -> {
                         resetFrameClock(); stopGimbalAngle()
@@ -568,19 +604,32 @@ class PocketCameraSession(
                 publishFeedIncidentSnapshot()
             }
         }
-        scope.launch(Dispatchers.Default) {
-            backend.frames.collect { frame ->
-                synchronized(recoveryFrameLock) {
-                    val generation = backend.frameConnectionGeneration
-                    if (generation != null && frame.connectionGeneration != generation) return@synchronized
-                    lastAccessUnitAt = SystemClock.elapsedRealtime()
-                    lastFrameGeneration = frame.connectionGeneration
-                    noteFrameClock(frame.timestampMicros)
-                    videoPackets += 1
-                    accessUnits += 1
-                    if (decoder.decode(frame.annexB)) { framesEnqueued += 1; hasVideoFormat = true }
-                }
+        decoderOwner.start()
+        scope.launch {
+            while (isActive) {
+                delay(250)
+                updatePictureState()
             }
+        }
+    }
+
+    private fun updatePictureState() {
+        if (phase != ConnectionPhase.LIVE || closed) return
+        val now = SystemClock.elapsedRealtime()
+        val generation = backend.frameConnectionGeneration
+        val picture = decoderOwner.snapshot()
+        val ready = isPictureReady(picture, now)
+        _videoState.value = if (ready) LunaVideoState.PICTURE_READY else LunaVideoState.STARTING_VIDEO
+        if (isFeedRecovering && retiresRecoveryOnLive(recoveryEpisode.isRunning, generation != null && ready)) {
+            retireRecovery()
+        }
+        val expected = motionSceneActive && presentationExpected && !isBrowsingMedia && !multiviewMember &&
+            !isFeedRecovering && !recoveryEpisode.isRunning
+        val protectingTake = _status.value.isRecording || control.state.value.recordPending
+        when (pictureWatchdog.tick(now, generation, picture, expected, protectingTake)) {
+            LunaPictureWatchdog.Action.NONE -> Unit
+            LunaPictureWatchdog.Action.REBUILD -> decoderOwner.repair()
+            LunaPictureWatchdog.Action.RECOVER -> beginSessionRecovery()
         }
     }
 
@@ -624,6 +673,9 @@ class PocketCameraSession(
             }
             override fun disconnect() {
                 endGimbalStick()
+                retireRecovery()
+                decoderOwner.retire()
+                destination = null
                 port.disconnect()
             }
             /** Camera Wi-Fi, as before Wi-Fi and hotspot setups. */
@@ -635,11 +687,14 @@ class PocketCameraSession(
                 retireRecovery()
                 teachRepeat.cancel()
                 cancelProgrammedMove()
-                requestedRoute = route
-                synchronized(recoveryFrameLock) {
-                    decoder.reset(); videoPackets = 0; hasVideoFormat = false
-                    port.connect(id, route)
-                }
+                destination = LunaRecoveryTarget(id, route)
+                retiredGeneration = null
+                retireNativeCaptureRequests()
+                decoderOwner.retire()
+                videoPackets = 0
+                hasVideoFormat = false
+                port.connect(id, route)
+                decoderOwner.replace(keepSurface = false)
             }
         }
     }
@@ -674,7 +729,9 @@ class PocketCameraSession(
             LunaCameraSession.CAPTURE_PROFILE, LunaCameraSession.MOTION)
     }
 
-    fun attachSurface(surface: Surface?) = decoder.attachSurface(surface)
+    fun attachSurface(surface: Surface?) = decoderOwner.attach(surface)
+    internal fun detachSurface(surface: Surface) = decoderOwner.detach(surface)
+    internal fun resetDecoder() = decoderOwner.replace(keepSurface = false)
     fun disconnect() {
         endGimbalStick()
         teachRepeat.cancel()
@@ -683,7 +740,9 @@ class PocketCameraSession(
         retireRecovery()
         releaseReportingCameraPath()
         cancelProgrammedMove()
-        synchronized(recoveryFrameLock) { backend.disconnect(); decoder.reset() }
+        decoderOwner.reset()
+        backend.disconnect()
+        destination = null
         holdsMonitor = false; hasVideoFormat = false
         tracking.clear()
     }
@@ -698,13 +757,23 @@ class PocketCameraSession(
         retireRecovery()
         cancelProgrammedMove()
         // A Multiview member's connection is the stage's to close.
-        synchronized(recoveryFrameLock) { if (!multiviewMember) backend.close(); decoder.reset() }
+        _wantsFaceDetect.value = false
+        faceDetector.shutdown()
+        clearFaceAF()
+        decoderOwner.close()
+        if (!multiviewMember) backend.close()
         scope.cancel()
     }
     /** A borrowed monitor loses input with the activity even though its stage owns reconnection. */
     internal fun setMotionSceneActive(active: Boolean) {
         motionSceneActive = active
-        if (!active) {
+        if (active) {
+            recoveryEpisode.resume()
+        } else {
+            pictureWatchdog.reset()
+            _videoState.value = LunaVideoState.CONTROL_READY
+            recoveryEpisode.pause()
+            retireAttempt()
             endGimbalStick()
             teachRepeat.cancel()
             cancelProgrammedMove()
@@ -721,38 +790,47 @@ class PocketCameraSession(
         // The bounded recovery episode already owns reconnect while the link is failed.
         if (!recoveryEpisode.isRunning) backend.sceneActive(true)
     }
-    internal fun hasRecoveryPicture(startedAt: Long, generation: Long? = backend.frameConnectionGeneration): Boolean {
-        val source = generation ?: return false
-        if (backend.frameConnectionGeneration != source || lastFrameGeneration != source) return false
-        val now = SystemClock.elapsedRealtime()
-        val admitted = decoder.lastDecoderAcceptedAt ?: return false
-        if (admitted < startedAt || now - admitted !in 0 until 2_000) return false
-        // C2 surface output may not emit an output callback. Its fresh codec-stamped
-        // presentation still proves a decoded picture after this source's input admission.
-        if (decoder.decoderOutputExpected) {
-            val output = decoder.lastDecoderOutputAt ?: return false
-            if (output < startedAt || now - output !in 0 until 2_000) return false
-        }
-        return RecoveryPictureProof.isFresh(startedAt, now, decoder.lastPresentedAt, lastAccessUnitAt)
-    }
+    internal fun hasRecoveryPicture(startedAt: Long, generation: Long? = backend.frameConnectionGeneration): Boolean =
+        decoderOwner.snapshot()?.fresh(generation, startedAt, SystemClock.elapsedRealtime()) == true
+
     /** iOS `retrySessionRecovery`: the operator starts a fresh bounded run. */
     fun retrySessionRecovery() {
         recoveryEpisode.resetStorm()
         retireRecovery()
         beginSessionRecovery(SessionRecoveryTrigger.OPERATOR_RETRY)
     }
-    private fun retireRecovery() = recoveryEpisode.cancel()
+    private fun retireAttempt() {
+        val attempt = recoveryAttempt ?: return
+        if (attempt.retired) return
+        if (phase != ConnectionPhase.IDLE && attempt.generation == backend.frameConnectionGeneration) {
+            retiredGeneration = attempt.generation
+            decoderOwner.retire()
+            _phase.value = ConnectionPhase.FAILED
+            _videoState.value = LunaVideoState.CONTROL_READY
+            retireNativeCaptureRequests()
+        }
+        attempt.retire()
+    }
+
+    private fun retireRecovery() {
+        retireAttempt()
+        recoveryAttempt = null
+        recoveryTarget = null
+        recoveryEpisode.cancel()
+    }
     /**
      * iOS `beginSessionRecovery`: a live drop keeps the monitor on the last frame while the shared
-     * episode reconnects through the backend's BLE-first path, retrying at once then 0.5 s to 8 s
+     * episode retries the selected route at once and then with 0.5 s to 8 s
      * jittered, at most 8 attempts within 180 s; then the Recovery card waits for the operator.
      */
     private fun beginSessionRecovery(trigger: SessionRecoveryTrigger = SessionRecoveryTrigger.DATALINK_LOST) {
+        if (closed || recoveryEpisode.isRunning || isFeedRecovering) return
         val id = backend.connected.value?.id ?: return
-        val previousTarget = recoveryCameraId
-        recoveryCameraId = id
+        val target = destination ?: if (backend !is LunaConnectPort) LunaRecoveryTarget(id, null) else return
+        if (target.camera != id) return
+        recoveryTarget = target
         if (!recoveryEpisode.begin(id, trigger, "link failed")) {
-            if (!_recoveryState.value.isRecovering) recoveryCameraId = previousTarget
+            recoveryTarget = null
             return
         }
         if (_recoveryState.value !is SessionRecoveryUi.Retrying) return
@@ -762,6 +840,7 @@ class PocketCameraSession(
     private fun applyRecovery(snapshot: SessionRecoveryEpisode.Snapshot) {
         val previous = _recoveryState.value
         _recoveryState.value = snapshot.state
+        if (snapshot.state is SessionRecoveryUi.WaitingForOperator) retireAttempt()
         if (snapshot.state is SessionRecoveryUi.WaitingForOperator && previous !is SessionRecoveryUi.WaitingForOperator) {
             feedIncidents?.noteExhausted(SystemClock.elapsedRealtime() / 1_000.0)
         }
@@ -769,61 +848,65 @@ class PocketCameraSession(
         if (previous is SessionRecoveryUi.Retrying && snapshot.state == SessionRecoveryUi.Idle &&
             snapshot.targetId != null && !snapshot.holdsPicture
         ) {
+            // The winning job belongs to the monitor. Keep the identity through the
+            // episode's post-publication ownership check, or the next drop is refused.
+            recoveryAttempt = null
             Log.i("OpenInstaCine", "session: recovered picture after ${previous.attempt - 1} failed attempt(s)")
         }
     }
     /** The Luna backend as the shared episode's transport. */
     private inner class RecoveryPort : SessionRecoveryEpisode.Port {
         override fun observe(): SessionRecoveryEpisode.Observation {
-            val target = recoveryCameraId
-            val source = recoverySource
+            val target = recoveryTarget
+            val handle = recoveryAttempt
+            val generation = handle?.generation
             val live = phase == ConnectionPhase.LIVE
-            // Only a decoded picture of this attempt's source counts (codec admission and output).
-            val pictured = live && source != null && synchronized(recoveryFrameLock) {
-                sourceProbeStartedAt?.let { hasRecoveryPicture(it, source) } == true
+            val picture = decoderOwner.snapshot()?.takeIf {
+                live && handle?.active == true && it.fresh(generation, 0, SystemClock.elapsedRealtime())
             }
             return SessionRecoveryEpisode.Observation(
-                // Idle is the operator's or the app's disconnect: the episode ends without a word.
                 ownsConnection = !closed && target != null && phase != ConnectionPhase.IDLE &&
-                    backend.connected.value?.id == target,
+                    backend.connected.value?.id == target.camera,
                 progress = when {
-                    source != null && backend.frameConnectionGeneration != source ->
+                    generation != null && backend.frameConnectionGeneration != generation ->
                         SessionRecoveryEpisode.Progress.SUPERSEDED
-                    phase == ConnectionPhase.FAILED -> SessionRecoveryEpisode.Progress.FAILED
+                    handle?.active == false || phase == ConnectionPhase.FAILED -> SessionRecoveryEpisode.Progress.FAILED
                     else -> SessionRecoveryEpisode.Progress.RUNNING
                 },
                 stage = if (live) SessionRecoveryEpisode.Stage.LIVE else SessionRecoveryEpisode.Stage.CONNECTING,
-                sourceAtMs = if (pictured) lastAccessUnitAt else null,
-                presentedAtMs = if (pictured) decoder.lastPresentedAt else null,
+                sourceAtMs = picture?.accessUnitAt,
+                presentedAtMs = picture?.presentedAt,
             )
         }
 
         override fun cleanup(kind: SessionRecoveryEpisode.Cleanup, attempt: SessionRecoveryEpisode.Attempt) {
             if (kind == SessionRecoveryEpisode.Cleanup.INITIAL_DROP) {
                 endGimbalStick()
-                recoverySource = null
+                // A display-only stall can start recovery while TCP still runs. Retire
+                // that producer too, including when storm protection defers the first dial.
+                if (backend is LunaConnectPort && phase == ConnectionPhase.LIVE) {
+                    recoveryAttempt = LunaRecoveryAttempt(backend.frameConnectionGeneration, backend.attempt)
+                }
             }
+            retireAttempt()
         }
 
         override suspend fun connect(attempt: SessionRecoveryEpisode.Attempt): Boolean {
-            val id = recoveryCameraId ?: return false
-            recoverySource = synchronized(recoveryFrameLock) {
-                // Recovery reconnects over the camera's own Wi-Fi.
-                if (lunaPort != null) requestedRoute = com.opencapture.opencine.insta360.luna.LunaRoute.CameraWiFi()
-                backend.connect(id)
-                backend.frameConnectionGeneration
-            }
-            withContext(Dispatchers.IO) {
-                synchronized(recoveryFrameLock) {
-                    decoder.prepareAfterForeground()
-                    lastAccessUnitAt = null; lastFrameGeneration = null
-                    sourceProbeStartedAt = decoder.beginPresentationProbe()
-                }
-            }
+            val target = recoveryTarget ?: return false
+            if (recoveryEpisode.isPaused) return false
             attempt.checkContinuation()
-            // The backend may still report the drop's failure for a moment after the call.
+            decoderOwner.retire()
+            retireNativeCaptureRequests()
+            val handle = target.dial(backend)
+            recoveryAttempt = handle
+            retiredGeneration = null
+            decoderOwner.replace(keepSurface = true)
+            // StateFlow can conflate an intervening phase on an immediate reconnect.
+            _phase.value = backend.phase.value
+            // The previous job may still be unwinding its FAILED phase.
             kotlinx.coroutines.withTimeoutOrNull(2_000) { backend.phase.first { it != ConnectionPhase.FAILED } }
-            return true
+            attempt.checkContinuation()
+            return handle.active && !recoveryEpisode.isPaused
         }
     }
     fun abandonRecoveryToMenu() = disconnect()
@@ -845,7 +928,9 @@ class PocketCameraSession(
     }
 
     /** Diagnostic snapshot from actual AU admission, native decoder and present clocks. */
-    internal fun feedIncidentSnapshot(nowMs: Long = SystemClock.elapsedRealtime()): FeedIncidentSnapshot = synchronized(recoveryFrameLock) {
+    internal fun feedIncidentSnapshot(nowMs: Long = SystemClock.elapsedRealtime()): FeedIncidentSnapshot {
+        val picture = decoderOwner.snapshot()
+        val sourceProbeStartedAt = picture?.startedAt
         val now = nowMs / 1_000.0
         val generation = backend.frameConnectionGeneration
         val pipeline = cadence.snapshot()
@@ -858,25 +943,25 @@ class PocketCameraSession(
         fun sourceAge(at: Long?): Double? = at?.takeIf {
             sourceProbeStartedAt?.let { started -> it >= started } != false
         }?.let(::age)
-        val currentSource = generation != null && lastFrameGeneration == generation
+        val currentSource = generation != null && picture?.generation == generation
         val error = decoder.errorLifetime.lastError?.takeIf {
             sourceProbeStartedAt?.let { started -> it.atElapsedMs >= started } != false
         }
-        FeedIncidentSnapshot(
+        return FeedIncidentSnapshot(
             monotonicNow = now, wallClockMs = System.currentTimeMillis(),
             // Luna exposes AUs, not transport packet/ACK/queue counters; do not relabel them.
             rates = rates,
-            ages = FeedIncidentAges(accessUnitAge = if (currentSource) age(lastAccessUnitAt) else null,
-                decodeAcceptAge = if (currentSource) sourceAge(decoder.lastDecoderAcceptedAt) else null,
-                decodedOutputAge = if (currentSource) sourceAge(decoder.lastDecoderOutputAt) else null,
-                presentAge = if (currentSource) sourceAge(decoder.lastPresentedAt) else null),
+            ages = FeedIncidentAges(accessUnitAge = if (currentSource) age(picture?.accessUnitAt) else null,
+                decodeAcceptAge = if (currentSource) sourceAge(picture?.acceptedAt) else null,
+                decodedOutputAge = if (currentSource) sourceAge(picture?.outputAt) else null,
+                presentAge = if (currentSource) sourceAge(picture?.presentedAt) else null),
             decoder = decoder.incidentDecoder(nowElapsedMs = nowMs, generation = decoder.errorLifetime.generation,
                 codec = error?.codec ?: "unknown", errorNotBefore = sourceProbeStartedAt,
-                outputAge = if (currentSource) sourceAge(decoder.lastDecoderOutputAt) else null,
+                outputAge = if (currentSource) sourceAge(picture?.outputAt) else null,
                 receivedIrap = decoder.lastIrapAt != null),
             lifecycle = FeedIncidentLifecycle(foreground = motionSceneActive, playbackActive = isBrowsingMedia,
                 connected = backend.connected.value != null && phase != ConnectionPhase.IDLE,
-                liveEstablished = decoder.lastPresentedAt != null, sceneActive = motionSceneActive,
+                liveEstablished = picture?.fresh(generation, 0, nowMs) == true, sceneActive = motionSceneActive,
                 thermalState = "unknown", assistState = "unknown",
                 outputObservable = decoder.decoderOutputExpected, presentationExpected = decoder.isPresentationReady),
         )
@@ -945,21 +1030,36 @@ class PocketCameraSession(
         return false
     }
 
+    private fun controlAdmission(): () -> Boolean {
+        val owner = control.state.value.session
+        val snapshot = owner?.snapshots?.value
+        val epoch = snapshot?.epoch
+        val authority = snapshot?.authority
+        val generation = backend.frameConnectionGeneration
+        val lifetime = nativeCaptureLifetime
+        return {
+            !closed && phase == ConnectionPhase.LIVE && nativeCaptureLifetime == lifetime &&
+                backend.frameConnectionGeneration == generation && control.state.value.session === owner &&
+                owner?.snapshots?.value?.epoch == epoch && owner?.snapshots?.value?.authority == authority
+        }
+    }
+
     /** One Luna request off the main flow. Failure reverts through [onFail]; success re-reads settings. */
     private fun sendControl(
         name: String,
         refresh: Boolean = true,
         onFail: () -> Unit = {},
         onSuccess: () -> Unit = {},
-        admission: () -> Boolean = { true },
+        admission: () -> Boolean = controlAdmission(),
         request: suspend CameraControls.() -> Boolean,
     ) {
         val link = controls ?: return
         scope.launch {
             // A Multiview tile's stage may have stopped admitting changes since this was made.
-            if (!admission() || !admitsMultiviewControl) { if (!admitsMultiviewControl) onFail(); return@launch }
-            val applied = link.request()
             if (!admission()) return@launch
+            if (!admitsMultiviewControl) { onFail(); return@launch }
+            val applied = link.request()
+            if (!admission() || !admitsMultiviewControl) return@launch
             if (applied) {
                 onSuccess()
                 if (refresh && admission()) link.requestSettingsRefresh()
@@ -1068,9 +1168,15 @@ class PocketCameraSession(
     fun setEv(thirds: Int) {
         if (!canSendControl()) return
         val ev = EvComp.fromThirds(thirds)
-        pins.ev = pin(ev.rawValue, SystemClock.elapsedRealtime())
+        val current = controlAdmission()
+        val edit = pin(ev.rawValue, SystemClock.elapsedRealtime())
+        evOwner = current
+        pins.ev = edit
         _status.value = _status.value.copy(evComp = ev.rawValue)
-        coalesce("ev") { sendControl("EV ${ev.label}", onFail = { pins.ev = null }) { setExposureBias(ev.thirds) } }
+        coalesce("ev") {
+            sendControl("EV ${ev.label}", admission = { current() && pins.ev === edit },
+                onFail = { pins.ev = null }) { setExposureBias(ev.thirds) }
+        }
     }
 
     // Face priority needs on-phone face detection feeding EV; the Luna shell does not run it yet.
@@ -1464,6 +1570,7 @@ class PocketCameraSession(
     /** iOS `resetFocusPoint`: `markFocus(0.5, 0.5)`, which also ends Deep Track. */
     fun resetFocusPoint() = tapFocus(0.5f, 0.5f)
     fun applyDetectedFaces(faces: List<TrackingBox>) {
+        if (closed) return
         if (!_wantsFaceDetect.value) return clearFaceAF()
         val now = SystemClock.elapsedRealtime()
         val dt = lastFaceAt?.let { (now - it) / 1000.0 } ?: 0.04
@@ -1496,16 +1603,19 @@ class PocketCameraSession(
     }
     fun wantsFaceFrame(): Boolean = faceDetector.wantsFrame()
     fun considerFaceFrame(frame: LiveFaceDetector.Frame) {
-        if (!_wantsFaceDetect.value) { frame.release(); return clearFaceAF() }
-        faceDetector.consider(frame) { hits -> applyDetectedFaces(hits) }
+        if (closed || !_wantsFaceDetect.value) { frame.release(); return }
+        val generation = faceReadbackStreamGeneration
+        faceDetector.consider(frame) { hits ->
+            if (!closed && generation == faceReadbackStreamGeneration) applyDetectedFaces(hits)
+        }
     }
     /** iOS `armFaceAFAfterFirstPicture`. */
     fun noteLiveFrame() {
-        if (_faceAFArmed.value || faceAFArmJob != null) return
+        if (closed || _faceAFArmed.value || faceAFArmJob != null) return
         faceAFArmJob = scope.launch {
             while (isActive && !_faceAFArmed.value) {
                 delay(100)
-                if (decoder.lastPresentedAt != null) { _faceAFArmed.value = true; publishFaceDetectWanted() }
+                if (hasLivePicture) { _faceAFArmed.value = true; publishFaceDetectWanted() }
             }
             faceAFArmJob = null
         }
@@ -1548,9 +1658,15 @@ class PocketCameraSession(
     private fun setFocusOption(option: FocusOption) {
         if (!canSendControl()) return
         val mode = LunaShellMapping.cameraFocusMode(option) ?: return presentControlNote("${option.chip} is not offered by this camera.")
-        pins.focus = pin(option, SystemClock.elapsedRealtime(), 3_000)
+        val current = controlAdmission()
+        val edit = pin(option, SystemClock.elapsedRealtime(), 3_000)
+        focusOwner = current
+        pins.focus = edit
         _status.value = LunaShellMapping.withFocus(_status.value, option)
-        coalesce("focus") { sendControl("Focus ${option.chip}", onFail = { pins.focus = null }) { setFocusMode(mode) } }
+        coalesce("focus") {
+            sendControl("Focus ${option.chip}", admission = { current() && pins.focus === edit },
+                onFail = { pins.focus = null }) { setFocusMode(mode) }
+        }
     }
     fun refreshFocusTrack() = Unit
 
@@ -1681,6 +1797,6 @@ class PocketCameraSession(
          * IA-366: any confirmed live picture clears a waiting recovery card unless the bounded
          * episode is itself retrying; then the episode publishes its own recovery.
          */
-        internal fun retiresRecoveryOnLive(episodeRunning: Boolean): Boolean = !episodeRunning
+        internal fun retiresRecoveryOnLive(episodeRunning: Boolean, currentPicture: Boolean): Boolean = !episodeRunning && currentPicture
     }
 }

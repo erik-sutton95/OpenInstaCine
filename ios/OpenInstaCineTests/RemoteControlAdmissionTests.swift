@@ -516,6 +516,51 @@ final class RemoteControlAdmissionTests: XCTestCase {
     XCTAssertEqual(wire.writes.count, 2)
   }
 
+  func testDelayedEVFailureCannotClearANewerEditEvenAtTheSameValue() async throws {
+    let wire = RemoteLunaWire()
+    let core = wire.connect()
+    let host = host(core)
+    defer { host.disconnect(); core.close(.requested) }
+    host.setEv(EvComp(thirds: 2))
+    await wire.waitUntilQueued(1)
+    XCTAssertTrue(wire.enter(0))
+    let original = try XCTUnwrap(host.pins.ev).id
+    host.setEv(EvComp(thirds: 2))
+    let successor = try XCTUnwrap(host.pins.ev).id
+    XCTAssertNotEqual(original, successor)
+    host.controlNote = "Successor"
+    wire.answer(0, reply: .failure(RemoteControlError.refused))
+    await wire.waitUntilQueued(2)
+    XCTAssertEqual(host.controlNote, "Successor")
+    XCTAssertEqual(host.pins.ev?.id, successor)
+    core.linkChanged(.streaming, serial: "SIMULATED-LUNA-REMOTE")
+    XCTAssertFalse(wire.enter(1))
+    XCTAssertEqual(wire.writes.count, 1)
+  }
+
+  func testSupersededFocusCannotEnterAndOldFailureCannotPublish() async throws {
+    let wire = RemoteLunaWire()
+    let core = wire.connect()
+    let host = host(core)
+    defer { host.disconnect(); core.close(.requested) }
+    host.setFocusOption(.productShowcase)
+    await wire.waitUntilQueued(1)
+    XCTAssertTrue(wire.enter(0))
+    host.setFocusOption(.productShowcase)
+    await wire.waitUntilQueued(2)
+    host.setFocusOption(.productShowcase)
+    let newest = try XCTUnwrap(host.pins.focus).id
+    host.controlNote = "Successor"
+    wire.answer(0, reply: .failure(RemoteControlError.refused))
+    XCTAssertFalse(wire.enter(1))
+    await wire.waitUntilQueued(3)
+    XCTAssertTrue(wire.enter(2))
+    wire.answer(2)
+    XCTAssertEqual(host.pins.focus?.id, newest)
+    XCTAssertEqual(host.controlNote, "Successor")
+    XCTAssertEqual(wire.writes.count, 2)
+  }
+
   func testEnteredPhotoSuccessAndErrorCannotReleaseTheSameEndpointAtANewEpoch() async throws {
     for reply in [Result<Data, Error>.success(Data([0xAB])), .failure(RemoteControlError.refused)] {
       let wire = RemoteLunaWire()

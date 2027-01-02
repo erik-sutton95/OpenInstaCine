@@ -32,7 +32,7 @@ final class AppModel {
     /// Saved cameras, nearby sightings, pairing and connect attempts (SHELL-02): the shared
     /// flow over the Luna integration, which connects through `session`.
     let cameras: CamerasModel
-    @ObservationIgnored let integration: LunaIntegration
+    @ObservationIgnored let integration: LunaIntegration?
     /// Root navigation, covers and the monitor lifetime (SHELL-03): binds each connected camera's
     /// common session to the shared controls (`session.control`).
     let shell: ShellModel
@@ -47,53 +47,56 @@ final class AppModel {
     #if targetEnvironment(macCatalyst)
         /// The network new cameras join on the Mac: asked for once, then reused (a Mac cannot join a
         /// camera's own Wi-Fi). Its password stays in the Luna backend's saved setups.
-        let cameraNetwork: CameraNetworkPairing
+        @ObservationIgnored lazy var cameraNetwork: CameraNetworkPairing = {
+            let backend = session.backend
+            return CameraNetworkPairing(
+                store: CameraNetworkStore(defaults: .standard, key: "desktop.cameraNetwork"),
+                password: { backend.stationPassword(for: $0, hotspot: false) },
+                savePassword: {
+                    backend.saveStation(LunaStationNetwork(ssid: $0.ssid, password: $0.password, hotspot: false))
+                },
+                currentNetwork: { await ComputerWiFi.currentNetwork() })
+        }()
     #endif
 
-    init(session: CameraSession? = nil) {
-        #if targetEnvironment(simulator)
-            if session == nil, MonitorUIReview.isActive { MonitorUIReview.resetMediaFavorites() }
-        #endif
+    init(session borrowed: CameraSession? = nil) {
+        // A tile already has a connection and stage owner. Its shell must never start discovery,
+        // migrate the saved camera store, install pairing callbacks or change scene ownership.
+        if let borrowed {
+            session = borrowed
+            integration = nil
+            cameras = CamerasModel(integrations: [], store: SavedCamerasStore(
+                document: StoredData(read: { nil }, write: { _ in })))
+            shell = ShellModel(cameras: cameras, control: borrowed.control)
+            return
+        }
         let mediaStorage = MonitorMediaCacheStorage()
         var cameraMedia: CameraMedia?
         #if DEBUG && targetEnvironment(simulator)
-            if MonitorUIReview.isActive { cameraMedia = MonitorUIReview.cameraMedia(storage: mediaStorage) }
+            if MonitorUIReview.isActive {
+                MonitorUIReview.resetMediaFavorites()
+                cameraMedia = MonitorUIReview.cameraMedia(storage: mediaStorage)
+            }
         #endif
-        let isRoot = session == nil
-        let session = session ?? CameraSession(backend: Self.makeBackend(), cameraMedia: cameraMedia, mediaStorage: mediaStorage)
+        let backend = Self.makeBackend()
+        let session = CameraSession(backend: backend, cameraMedia: cameraMedia, mediaStorage: mediaStorage)
         self.session = session
         var port: any LunaConnectPort = session
         var defaults = UserDefaults.standard
         #if targetEnvironment(simulator)
             if MonitorUIReview.isActive { (port, defaults) = MonitorUIReview.cameras() }
         #endif
-        integration = LunaIntegration(port: port)
-        // Cameras › Add setup: the shared chooser and Wi-Fi / Hotspot wizard (station mode).
-        let backend = session.backend
-        var addSetup: (@MainActor (OpenCineCore.SavedCamera, @escaping (RouteDraft?) -> Void) -> AddSetupFlow)?
-        var cameras: CamerasModel?
-        addSetup = { camera, done in
-            InstaAddSetup.flow(camera: camera, cameras: cameras!, backend: backend, done: done)
-        }
+        let integration = LunaIntegration(port: port)
+        self.integration = integration
+        weak var owner: CamerasModel?
+        let slots = IntegrationSlots(nearbyCard: Self.nearbyCard, addSetup: { [weak backend] camera, done in
+            InstaAddSetup.flow(camera: camera, cameras: owner, backend: backend, done: done)
+        })
         let model = CamerasModel(
-            integrations: [
-                AppIntegration(
-                    integration, slots: IntegrationSlots(nearbyCard: Self.nearbyCard, addSetup: addSetup))
-            ],
-            store: Self.camerasStore(defaults))
+            integrations: [AppIntegration(integration, slots: slots)], store: Self.camerasStore(defaults))
+        owner = model
         cameras = model
-        self.cameras = model
         shell = ShellModel(cameras: model, control: session.control)
-        #if targetEnvironment(macCatalyst)
-            cameraNetwork = CameraNetworkPairing(
-                store: CameraNetworkStore(defaults: defaults, key: "desktop.cameraNetwork"),
-                password: { backend.stationPassword(for: $0, hotspot: false) },
-                savePassword: {
-                    backend.saveStation(LunaStationNetwork(ssid: $0.ssid, password: $0.password, hotspot: false))
-                },
-                // A Mac names its Wi-Fi only through CoreWLAN (OpenCine's ComputerWiFi).
-                currentNetwork: { await ComputerWiFi.currentNetwork() })
-        #endif
         integration.onDiscoveryFailure = { [weak self] in self?.discoveryFailure = $0 }
         // A setup that moves the camera is remembered before it moves it.
         integration.saveRecord = { [weak model] in model?.upsert($0) }
@@ -103,12 +106,11 @@ final class AppModel {
             self.assist.inspectorSceneActive = active
             if active { self.session.noteSceneBecameActive() } else { self.session.noteSceneBecameInactive() }
         }
-        if isRoot {
-            session.livePresentationExpected = { [weak shell] id in
-                shell?.monitor?.session.id == id && shell?.cover == nil
-            }
-            liveStream = makeLiveStream()
+        session.livePresentationExpected = { [weak shell] id in
+            shell?.monitor?.session.id == id && shell?.cover == nil
         }
+        session.onPreviewColorApplied = { [weak self] in self?.syncLiveMonitorColor() }
+        liveStream = makeLiveStream()
     }
 
     /// A nearby Luna as the cameras page and pair page have always shown it.
@@ -174,7 +176,7 @@ final class AppModel {
     /// Long-press on the tap-focus box locks it: feed taps no longer move focus.
     var focusBoxLocked = false
     var assist = LiveAssistState()
-    /// Decoded-frame scopes. Filled by `HevcDecoder.handleDecodedFrame` — not camera DUML.
+    /// Decoded-frame scopes. Fed by `HevcDecoder.handleDecodedFrame`.
     var frameSamples = LiveFrameSampleBus(profile: ScopeExposureCeiling.sourceProfile)
     @ObservationIgnored var inspectorPreview = MonitorInspectorImageRenderer()
     @ObservationIgnored let liveBackdrop = MonitorVideoBackdropRenderer()
@@ -200,20 +202,21 @@ final class AppModel {
     var monitorColorMode: ColorMode? {
         if isWatchingFeed { return relayClient.colorMode }
         if assist.gradesClip { return assist.monitorColorMode }
-        return LiveMonitorColorScience.colorMode(
-            isPhoto: session.status.isPhoto, colorMode: session.status.colorMode)
+        return session.previewColorMode
     }
     var monitorTransfer: MonitorTransfer? {
         if isWatchingFeed { return relayClient.transfer }
         if assist.gradesClip { return assist.monitorColorMode.map(MonitorTransfer.init) }
-        return LiveMonitorColorScience.transfer(
-            isPhoto: session.status.isPhoto, colorMode: session.status.colorMode)
+        return session.previewTransfer
     }
 
     /// Refresh LUT / decoder transfer on color or shooting-mode change. Skips watcher, clip, camera playback.
     func syncLiveMonitorColor() {
         guard !isWatchingFeed, !assist.gradesClip, !session.status.inPlayback else { return }
-        let raw = session.status.colorMode
+        // The shared screen installs a recording-based provider when it attaches the bus.
+        // Install the Luna source here as well, before the next access unit.
+        session.bindPreviewTransfer()
+        let raw = session.previewColorMode
         let photo = session.status.isPhoto
         assist.evMeterFromPicture = !session.reportsMeteredEV
         assist.cameraHasAudio = OsmoMonitorPresentation.capabilities(session).audio
@@ -223,8 +226,6 @@ final class AppModel {
             cameraName: session.connectedCamera?.model.name,
             lookProfile: session.connectedCamera?.model.captureProfile?.looks ?? LunaShellMapping.lookProfile,
             isPhoto: photo)
-        session.decoder.incomingColorMode = LiveMonitorColorScience.colorMode(
-            isPhoto: photo, colorMode: raw)
     }
     /// The problem report sheet, owned by the app root (A2-24): the cameras page and Settings
     /// both open it here, so a draft outlives the camera session and the Settings cover.
@@ -536,7 +537,7 @@ final class AppModel {
     /// Connects a saved camera over its preferred setup (debug and stress drivers).
     func reconnect(_ camera: OpenCineCore.SavedCamera) { cameras.connect(camera) }
 
-    /// Connect shows the monitor — never leftover Operator Setup, Media, or Edit view.
+    /// Connecting clears any previous Operator Setup, Media, or Edit view.
     func setShareThisFeed(_ on: Bool) {
         shareThisFeed = on
         OperatorPrefs.shareThisFeed = on
@@ -600,7 +601,7 @@ final class AppModel {
         let state = WatcherRelayState(
             isRecording: s.isRecording,
             format: s.videoResolution?.label ?? "",
-            color: (s.isPhoto ? ColorMode.normal : s.colorMode)?.label(in: session.profile) ?? "",
+            color: session.previewColorMode.label(in: session.profile),
             zoom: CamFov.displayLabel(factor: session.zoomReadout, ceiling: session.zoomCeiling),
             liveFPS: session.liveFPS,
             batteryPercent: s.batteryPercent,
@@ -743,7 +744,7 @@ final class AppModel {
     }
 
     /// Back from Multiview with no camera on the monitor: discovery resumes.
-    func closeMultiview() { integration.retryDiscovery() }
+    func closeMultiview() { integration?.retryDiscovery() }
 
     /// A Multiview tile lends its session (picture, status and controls) to this model's monitor,
     /// as Pocket's `borrowMonitor`: the shell shows it as the monitor (volume-key record, media and
@@ -763,7 +764,7 @@ final class AppModel {
         let integration = integration
         return MultiviewSession(
             makeBackend: { AppModel.makeBackend() },
-            discover: { integration.discover(.passive) })
+            discover: { integration?.discover(.passive) ?? AsyncStream { $0.finish() } })
     }
 
     /// Closes the monitor's camera (never a camera command), then the app's link.

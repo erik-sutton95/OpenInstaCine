@@ -167,6 +167,48 @@ final class SessionIsolationTests: XCTestCase {
         b.control.unbind()
     }
 
+    func testOutOfRangeRawExposureCannotOverrideTypedManualValues() async throws {
+        let camera = FakeLuna()
+        camera.program = LunaExposureProgram.manual.rawValue
+        camera.iso = 400
+        camera.shutterSeconds = 1.0 / 50
+        let core = camera.connectedSession()
+        let shell = OpenInstaCine.CameraSession(backend: AppModel.makeBackend())
+        defer { shell.control.unbind(); core.close(.requested) }
+        shell.control.bind(core)
+        try await waitUntil { shell.status.iso == 400 && shell.status.shutterDenom == 50 }
+        let exposure = try ProtoMessage.integer(field: 2, value: UInt64.max)
+        let options = try ProtoMessage.blob(field: 21, value: exposure)
+        var report = try LunaPhotographySettings(response: ProtoMessage.blob(field: 2, value: options))
+        XCTAssertEqual(report.videoExposure?.iso, UInt64.max)
+        for seconds in [Double.leastNonzeroMagnitude, .infinity, .nan] {
+            report.videoExposure?.shutterSeconds = seconds
+            shell.backend.onSettings?(report)
+            XCTAssertEqual(shell.status.iso, 400)
+            XCTAssertEqual(shell.status.shutterDenom, 50)
+        }
+    }
+
+    func testLiveScreenAndDecoderFollowThePreviewWhileRecordingRemainsILog() {
+        let model = AppModel()
+        let shell = model.session
+        var report = LunaPhotographySettings.empty
+        report.colorMode = LunaColorMode.iLog.rawValue
+        for recovery in [true, false, true] {
+            report.colorRecovery = recovery
+            shell.backend.onSettings?(report)
+            // Emulate the screen attaching its default provider after settings arrived.
+            shell.decoder.transferProvider = { .rec709 }
+            model.syncLiveMonitorColor()
+            let expected: ColorMode = recovery ? .normal : .iLog
+            XCTAssertEqual(shell.status.colorMode, .iLog)
+            XCTAssertEqual(model.monitorColorMode, expected)
+            XCTAssertEqual(shell.decoder.incomingColorMode, expected)
+            XCTAssertEqual(shell.decoder.transferProvider?(), model.monitorTransfer)
+            XCTAssertEqual(model.monitorTransfer, MonitorTransfer(expected))
+        }
+    }
+
     func testALeaseNeverTakesTheOwnersCallbacks() {
         let owner = AppModel().session
         let lease = OpenInstaCine.CameraSession(

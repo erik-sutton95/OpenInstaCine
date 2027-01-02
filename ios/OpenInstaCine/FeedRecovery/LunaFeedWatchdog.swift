@@ -13,10 +13,17 @@ final class LunaFeedWatchdog {
         let recording: Bool
         let recordPending: Bool
 
+        var pictureSilence: TimeInterval?
         var protectingTake: Bool { recording || recordPending }
+        var silence: TimeInterval? {
+            // A display-only stall never interrupts a take while packets are flowing.
+            if protectingTake, let videoSilence { return videoSilence }
+            return [videoSilence, pictureSilence].compactMap { $0 }.max()
+        }
     }
 
     private var stall = LunaFeedStall()
+    private var waitingSince: TimeInterval?
     private var foreground: (date: Date, uptime: TimeInterval)?
     private var restartID: UUID?
     private(set) var restart: Task<Void, Never>?
@@ -27,6 +34,7 @@ final class LunaFeedWatchdog {
         cancelRestart()
         stall = LunaFeedStall()
         foreground = nil
+        waitingSince = nil
     }
 
     func resume(at date: Date, now: TimeInterval) {
@@ -54,10 +62,13 @@ final class LunaFeedWatchdog {
                 let elapsed = now - foreground.uptime
                 silence = input.protectingTake ? min(elapsed, input.videoSilence ?? elapsed) : elapsed
             }
-        } else if let age = input.videoSilence {
+        } else if let age = input.silence {
+            waitingSince = nil
             silence = age
         } else {
-            return .none
+            let start = waitingSince ?? now
+            waitingSince = start
+            silence = now - start
         }
 
         // A fresh unit can reset LunaFeedStall while a stop is still awaiting its reply.
@@ -117,7 +128,8 @@ final class LunaFeedWatchdog {
             if let probe = self?.foreground {
                 guard !hasFreshPicture(probe.date) else { return }
             } else {
-                guard let age = observe()?.videoSilence, age > LunaFeedStall.restartAfter else { return }
+                guard let current = observe(),
+                    (current.silence ?? silence) > LunaFeedStall.restartAfter else { return }
             }
             guard let shooting = try? LunaProtocol.setAccessCameraFileState(LunaProtocol.shootingViewAccessState)
             else { return }

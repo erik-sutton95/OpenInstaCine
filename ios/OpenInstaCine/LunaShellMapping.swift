@@ -110,9 +110,11 @@ enum LunaShellMapping {
 
     /// What the phone preview actually carries. Color Recovery (camera default) bakes a
     /// Rec.709 look into the I-Log preview; with Recovery off the preview is flat I-Log.
-    static func previewColorMode(recording: ColorMode?, recoveryOff: Bool) -> ColorMode {
-        guard recording == .iLog else { return .normal }
-        return recoveryOff ? .iLog : .normal
+    static func previewColorMode(
+        recording: ColorMode?, recoveryOff: Bool, colorRecovery: Bool? = nil, photo: Bool = false
+    ) -> ColorMode {
+        LunaMonitorReadout.previewColor(
+            recording: recording, colorRecovery: colorRecovery, fallbackFlat: recoveryOff, photo: photo)
     }
 
     // MARK: Exposure
@@ -281,17 +283,6 @@ enum LunaShellMapping {
         pins: inout LunaControlPins, table: inout [VideoFormat: UInt64]
     ) {
         let now = Date.timeIntervalSinceReferenceDate
-        let exposure =
-            status.isPhoto
-            ? settings.stillExposure ?? settings.videoExposure
-            : settings.videoExposure ?? settings.stillExposure
-        // Live readouts only (Auto may report what it chose; AE Lock reads them). The ISO,
-        // shutter and WB settings and the exposure mode come from the Core session.
-        if let exposure {
-            status.iso = exposure.iso > 0 ? Int(exposure.iso) : -1
-            status.shutterDenom =
-                exposure.shutterSeconds > 0 ? Int((1 / exposure.shutterSeconds).rounded()) : -1
-        }
         if let stops = settings.exposureBiasStops {
             let ev = EvComp(thirds: Int((stops * 3).rounded()))
             status.evComp = CameraValuePin.reconcile(&pins.ev, reported: ev, now: now) ?? ev

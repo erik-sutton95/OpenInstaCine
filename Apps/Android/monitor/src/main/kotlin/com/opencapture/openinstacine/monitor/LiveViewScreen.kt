@@ -6,6 +6,7 @@ import com.opencapture.opencine.appkitnative.MonitorLiveFeedHost
 import com.opencapture.opencine.appkitnative.MonitorLiveFeedSource
 import com.opencapture.opencine.appkitnative.MonitorFaceReadbackEpoch
 import com.opencapture.opencine.core.ConnectionState
+import com.opencapture.opencine.insta360.shell.ConnectionPhase
 import com.opencapture.openinstacine.monitor.session.PocketCameraSession
 import com.opencapture.opencine.appkitnative.LiveStreamOverlay
 
@@ -40,7 +41,7 @@ internal fun monitorLiveFeedSource(sessionOwner: () -> PocketCameraSession): Mon
         override val pictureIdentity: Any get() = session.connectedCamera ?: session
         override val faceReadbackEpoch: MonitorFaceReadbackEpoch?
             get() {
-                if (session.phaseFlow.value != com.opencapture.opencine.insta360.shell.ConnectionPhase.LIVE ||
+                if (session.phaseFlow.value != ConnectionPhase.LIVE ||
                     session.connectedCamera == null) return null
                 val stream = session.faceReadbackStreamGeneration ?: return null
                 val owned = session.control.state.value.session ?: return null
@@ -49,7 +50,10 @@ internal fun monitorLiveFeedSource(sessionOwner: () -> PocketCameraSession): Mon
                 return MonitorFaceReadbackEpoch(current.session, current.epoch, stream)
             }
         override val cameraName get() = session.connectedCamera?.name
-        override val connection get() = session.phaseFlow.value.vocabularyPhase()
+        override val connection get() = when {
+            session.phase == ConnectionPhase.LIVE && !session.hasLivePicture -> ConnectionPhase.OPENING_DATALINK
+            else -> session.phase
+        }.vocabularyPhase()
         override val recoveryState get() = session.recoveryState
         override val isFeedRecovering get() = session.isFeedRecovering
         override val isFocusResetAvailable get() = session.isFocusResetAvailable

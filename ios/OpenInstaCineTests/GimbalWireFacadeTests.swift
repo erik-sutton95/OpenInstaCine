@@ -31,7 +31,14 @@ final class GimbalWireFacadeTests: XCTestCase {
                 return wire.reply(request)
             },
             functionMode: { LunaFunctionMode.normalVideo.rawValue },
-            readSettings: {}, readCapture: {})
+            readSettings: {}, readCapture: {},
+            sendAdmitted: { build, admission, didDispatch in
+                try admission.requireCurrent()
+                let request = try build()
+                didDispatch()
+                wire.sent.append((request, nil, ProcessInfo.processInfo.systemUptime))
+                return wire.reply(request)
+            })
         luna.linkChanged(.streaming, serial: "LUNA-TEST")
         session.lunaSessionOverride = luna
         session.phase = .live

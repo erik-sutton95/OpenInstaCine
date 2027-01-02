@@ -13,7 +13,7 @@ import SwiftUI
 @MainActor
 enum InstaAddSetup {
     static func flow(
-        camera: SavedCamera, cameras: CamerasModel, backend: LunaCameraBackend,
+        camera: SavedCamera, cameras: CamerasModel?, backend: LunaCameraBackend?,
         done: @escaping (RouteDraft?) -> Void
     ) -> AddSetupFlow {
         // The routes this device offers: a Mac has no hotspot of its own.
@@ -23,8 +23,9 @@ enum InstaAddSetup {
         return AddSetupFlow(
             chooser: chooser,
             onSelect: { _ in },
-            destination: { option in
-                AnyView(
+            destination: { [weak cameras, weak backend] option in
+                guard let cameras, let backend else { return AnyView(EmptyView()) }
+                return AnyView(
                     InstaSetupDestination(
                         camera: camera, kind: option.kind, backend: backend,
                         editing: CamerasMapping.addSetupSelection(cameras, camera: camera, chooser: chooser)

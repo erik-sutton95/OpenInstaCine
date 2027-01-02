@@ -169,12 +169,12 @@ class MultiviewSession(
 
         fun attachSurface(surface: Surface) {
             handedSurface = surface
-            session.decoder.attachSurface(surface)
+            session.attachSurface(surface)
             surfaceMounted = true
         }
 
         fun detachSurface(surface: Surface) {
-            session.decoder.detachSurface(surface)
+            session.detachSurface(surface)
             if (handedSurface === surface) handedSurface = null
             if (liveModel == null) surfaceMounted = false
         }
@@ -334,14 +334,14 @@ class MultiviewSession(
             MultiviewMemberChange.CONTROL -> tile.retireControls()
             MultiviewMemberChange.REMOVED -> {
                 tile.retireControls()
-                tile.session.decoder.reset()
+                tile.session.resetDecoder()
                 tile.updateLUT()
             }
         }
     }
 
     override fun stageStopped() {
-        tiles.forEach { it.session.decoder.reset() }
+        tiles.forEach { it.session.resetDecoder() }
     }
 
     /** A tile repairs only while a surface shows its picture (Pocket). */

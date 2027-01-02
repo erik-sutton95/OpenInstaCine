@@ -20,7 +20,7 @@ extension AppModel {
     /// The route only while this phone's own camera shows a live picture: the camera's Wi-Fi blocks
     /// streaming; station mode on a shared network or this phone's hotspot allows it.
     var liveStreamRoute: StreamConnectionRoute? {
-        guard session.phase == .live, !isWatchingFeed, let camera = session.connectedCamera else { return nil }
+        guard session.phase == .live, session.pictureReady, !isWatchingFeed, let camera = session.connectedCamera else { return nil }
         switch session.backend.reconnectRoute(for: camera.id) {
         case .cameraWiFi: return .cameraWiFi
         case .station(let network): return network.hotspot ? .deviceHotspot : .sharedWiFi
@@ -29,7 +29,7 @@ extension AppModel {
 
     /// The preview feed is 1280x720 HEVC at 25 fps (upright when the camera is turned).
     var liveStreamSource: StreamSourceFormat? {
-        guard session.phase == .live else { return nil }
+        guard session.phase == .live, session.pictureReady else { return nil }
         let rate = Rational(25, 1)
         return session.isVerticalPicture
             ? StreamSourceFormat(width: 720, height: 1280, frameRate: rate)

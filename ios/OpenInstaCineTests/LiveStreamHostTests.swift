@@ -1,4 +1,5 @@
 import OpenCineCore
+import OpenCineHostedTestSupport
 import OpenCineStreaming
 import XCTest
 
@@ -14,8 +15,29 @@ final class LiveStreamHostTests: XCTestCase {
         XCTAssertNil(model.liveStreamRoute, "Go live says to connect a camera")
         XCTAssertNil(model.liveStreamSource)
         session.phase = .live
-        XCTAssertEqual(model.liveStreamSource, StreamSourceFormat(width: 1280, height: 720, frameRate: Rational(25, 1)))
+        XCTAssertNil(model.liveStreamSource, "A control handshake alone cannot start a live stream")
         XCTAssertNil(model.liveStreamRoute, "A live phase without a connected camera has no route")
+    }
+
+    func testOnlyANewDecodedAndPresentedPictureEnablesTheSource() async {
+        let decoder = HevcDecoder()
+        let session = CameraSession(backend: AppModel.makeBackend(), borrowing: decoder)
+        let model = AppModel(session: session)
+        session.phase = .live
+        let image = ScopeTestBuffers.makeEdgeBuffer()
+        XCTAssertTrue(decoder.enqueueDecodedFrame(image, isNewSourceFrame: false))
+        session.watchFeed()
+        XCTAssertNil(model.liveStreamSource)
+        decoder.handleDecodedFrame(image)
+        let decoded = await HostedCondition.wait { decoder.lastSourceFrameAt != nil }
+        XCTAssertTrue(decoded)
+        XCTAssertTrue(decoder.enqueueDecodedFrame(image))
+        session.watchFeed()
+        XCTAssertEqual(model.liveStreamSource?.width, 1280)
+        session.phase = .openingDatalink
+        session.phase = .live
+        session.watchFeed()
+        XCTAssertNil(model.liveStreamSource, "A retained picture belongs to the previous connection")
     }
 
     func testATilesBorrowedModelNeverStreams() {
