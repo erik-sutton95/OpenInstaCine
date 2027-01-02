@@ -43,12 +43,23 @@ let package = Package(
                 .product(name: "Insta360Protocol", package: "OpenCine"),
             ]
         ),
+        // Exercise the iOS session's feed owner on the host without linking UIKit or
+        // introducing an Apple dependency into the portable Android and watch products.
+        .target(
+            name: "InstaFeedRecovery",
+            dependencies: [
+                .product(name: "Insta360Apple", package: "OpenCine"),
+                .product(name: "Insta360Protocol", package: "OpenCine"),
+            ],
+            path: "ios/OpenInstaCine/FeedRecovery"
+        ),
         .testTarget(
             name: "OpenInstaViewCoreTests",
             // Insta360Apple: the shell reach is checked against what the Luna integration declares.
             dependencies: [
-                "OpenInstaViewCore",
+                "OpenInstaViewCore", "InstaFeedRecovery",
                 .product(name: "Insta360Apple", package: "OpenCine"),
+                .product(name: "Insta360Protocol", package: "OpenCine"),
                 // Original DJI calibration fixtures exercise the shared math in this test target.
                 .product(name: "OpenCineDJI", package: "OpenCine"),
             ]

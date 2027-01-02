@@ -1,4 +1,6 @@
 import Foundation
+import Insta360Apple
+import Insta360Protocol
 import OpenInstaViewCore
 import Testing
 
@@ -24,6 +26,41 @@ struct LunaSessionRecoveryOwnerTests {
         picture: { [unowned self] in (picture.0, picture.1) }, timing: clock.timing)
       return session
     }
+  }
+
+  @Test func foregroundRepairRequiresAnActiveUncoveredMonitorAndTheSameConnection() {
+    let session = CameraSession(backend: AppModel.makeBackend())
+    defer { session.decoder.close() }
+    let source = LunaCameraSession(
+      send: { _ in Data() }, functionMode: { LunaFunctionMode.normalVideo.rawValue },
+      readSettings: {}, readCapture: {})
+    source.linkChanged(.streaming, serial: "SIMULATED")
+    session.lunaSessionOverride = source
+    session.livePresentationExpected = { $0 == source.id }
+    session.phase = .live
+    session.status.isRecording = true
+    session.noteSceneBecameInactive()
+    session.noteSceneBecameActive()
+    let stalled = ProcessInfo.processInfo.systemUptime + 10
+    session.watchFeed(now: stalled)
+    #expect(!session.feedRecovering)
+    session.status.isRecording = false
+    session.watchFeed(now: stalled)
+    #expect(session.feedRecovering)
+    session.beginMediaBrowse()
+    session.watchFeed(now: stalled)
+    #expect(!session.feedRecovering)
+    session.endMediaBrowse()
+    session.watchFeed(now: stalled)
+    #expect(session.feedRecovering)
+    session.noteSceneBecameInactive()
+    session.watchFeed(now: stalled)
+    #expect(!session.feedRecovering)
+    session.noteSceneBecameActive()
+    session.watchFeed(now: stalled)
+    #expect(session.feedRecovering)
+    session.connectGeneration += 1
+    #expect(!session.feedRecovering)
   }
 
   @Test func controlWithoutPictureKeepsRecoveryAndHeldMonitor() async {

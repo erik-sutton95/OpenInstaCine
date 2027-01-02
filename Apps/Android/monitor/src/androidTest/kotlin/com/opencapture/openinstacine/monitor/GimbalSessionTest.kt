@@ -58,6 +58,28 @@ class GimbalSessionTest {
         assertTrue(waitUntil { note() == "Flip did not reach the camera." })
     }
 
+    @Test fun losingSceneOrDisconnectingEndsTheHoldWithoutAReleaseEvent() {
+        onMain { session.updateGimbalStick(1f, 0f) }
+        assertTrue(waitUntil { sticks(1.0, 0.0).isNotEmpty() })
+        onMain {
+            session.noteSceneBecameInactive()
+            session.updateGimbalStick(-1f, 0f)
+            session.noteSceneBecameActive()
+        }
+        val afterResume = backend.calls("gimbalStick")
+        assertEquals(listOf(0.0, 0.0), afterResume.last().args)
+        SystemClock.sleep(200)
+        assertEquals(afterResume, backend.calls("gimbalStick"))
+
+        onMain { session.updateGimbalStick(-1f, 0f) }
+        assertTrue(waitUntil { sticks(-1.0, 0.0).isNotEmpty() })
+        onMain { session.disconnect() }
+        val afterDisconnect = backend.calls("gimbalStick")
+        assertEquals(2, sticks(0.0, 0.0).size)
+        SystemClock.sleep(200)
+        assertEquals(afterDisconnect, backend.calls("gimbalStick"))
+    }
+
     @Test fun theAnglePollBecomesTheLivePoseUntilItGoesStale() {
         backend.angle = CameraGimbalAngle(pitch = -12.5, yaw = 33.0)
         assertTrue(waitUntil { onMain { session.liveGimbalWaypoint } == GimbalWaypoint(33.0, -12.5, 1.0, 12.5) })

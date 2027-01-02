@@ -74,6 +74,10 @@
 
 ### Fixed
 
+- Returning to the iOS monitor during a take now keeps the same 30-second recording
+  protection as normal monitoring. Browsing media no longer triggers live video recovery.
+- On Android, leaving the app or losing control of the camera ends manual gimbal movement.
+  Moving the gimbal again requires fresh stick input.
 - iOS: rebuilding the app's root view no longer starts another camera discovery session.
 - iOS: the whole Record all control in Multiview can be tapped, and nothing behind the open share
   popup takes touches.
