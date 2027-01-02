@@ -235,8 +235,15 @@ extension CameraSession {
         mediaLibraryKey = key; mediaLibraryServiceID = service?.sessionID
         mediaLibrary = MonitorMediaLibraryModel(cache: cache, favorites: preferences, service: service)
     }
-    func beginMediaBrowse() { mediaLibrary.begin() }
-    func endMediaBrowse() { mediaLibrary.close() }
+    func beginMediaBrowse() {
+        mediaLibrary.begin()
+        if isBrowsingMedia { resetFeedWatchdog() }
+    }
+    func endMediaBrowse() {
+        let wasBrowsing = isBrowsingMedia
+        mediaLibrary.close()
+        if wasBrowsing { resetFeedWatchdog() }
+    }
     func refreshMedia() { mediaLibrary.refresh() }
     func refreshMediaAfterCapture() async {
         if mediaLibrary.browsing, !mediaLibrary.fetching { mediaLibrary.refresh() }

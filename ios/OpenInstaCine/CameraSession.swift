@@ -29,7 +29,10 @@ final class CameraSession {
     var phase: ConnectionPhase = .idle {
         didSet {
             if oldValue != phase {
-                if phase != .live { teachRepeat.cancel() }
+                if phase != .live {
+                    feedWatchdog.reset()
+                    teachRepeat.cancel()
+                }
                 onChromePublished?()
             }
         }
@@ -147,7 +150,9 @@ final class CameraSession {
     @ObservationIgnored let log = Logger(subsystem: "com.opencapture.openinstacine", category: "session")
     @ObservationIgnored var scanTask: Task<Void, Never>?
     @ObservationIgnored var runTask: Task<Void, Never>?
-    @ObservationIgnored var connectGeneration = 0
+    @ObservationIgnored var connectGeneration = 0 {
+        didSet { feedWatchdog.reset() }
+    }
     @ObservationIgnored var reconnectTarget: UUID?
     @ObservationIgnored private var descriptors: [UUID: MonitorCamera] = [:]
     @ObservationIgnored private var expectedDisconnect = false
@@ -180,7 +185,6 @@ final class CameraSession {
         }
     #endif
     @ObservationIgnored private var recoveryCameraID: UUID?
-    @ObservationIgnored private var needsForegroundRecover = false
     private static let recoveryScanDeadline: Duration = .seconds(30)
     private(set) var isReconnecting = false
     private(set) var connectionTargetID: UUID?
@@ -189,7 +193,8 @@ final class CameraSession {
     var sessionRecoveryCardGraceElapsed = false
     var recoveryDeviceName = ""
     private(set) var feedRecovering = false
-    private var feedStall = LunaFeedStall()
+    @ObservationIgnored private let feedWatchdog = LunaFeedWatchdog()
+    @ObservationIgnored var livePresentationExpected: (CameraSessionID) -> Bool = { _ in false }
     private(set) var isFeedWarming = true
     /// In-flight photo. A record start or stop in flight is the shared controls' `recordPending`.
     var photoBusy = false
@@ -401,6 +406,7 @@ final class CameraSession {
         self.cameraMedia = cameraMedia ?? CameraMedia(storage: mediaStorage)
         self.decoder = sharedDecoder ?? HevcDecoder()
         self.backend = backend
+        feedWatchdog.onRestartChange = { [weak self] in self?.feedRecovering = $0 }
         adoptControl()
         decoder.onPresentedFrame = { [weak self] in self?.noteLiveFrame() }
         decoder.onPictureSizeChanged = { [weak self] in
@@ -551,6 +557,7 @@ final class CameraSession {
 
     /// A fresh status, link health and decoder for the next connection.
     private func resetForConnection() {
+        feedWatchdog.reset()
         statusStorage = CameraStatus()
         publishStatusNow()
         resetLinkHealthMeasurements()
@@ -648,7 +655,6 @@ final class CameraSession {
         accessUnits = 0
         framesEnqueued = 0
         hasVideoFormat = false
-        needsForegroundRecover = false
         resetLinkHealthMeasurements()
         decoder.reset()
         resetMediaSession()
@@ -886,10 +892,11 @@ final class CameraSession {
 
     private func startLinkTicker() {
         linkTicker?.cancel()
+        let generation = connectGeneration
         linkTicker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.connectGeneration == generation else { return }
                 self.refreshLinkHealth()
                 self.watchFeed()
                 if let started = self.recordStartedAt, self.status.isRecording {
@@ -909,32 +916,32 @@ final class CameraSession {
     /// record start or stop is in flight) it only asks for keyframes until the long recording
     /// bound: a record start with Color Recovery on can pause the encoder, and a restart mid-take
     /// ended the take (OPENINSTACINE-IOS-S).
-    private func watchFeed() {
-        guard case .live = phase, !isBrowsingMedia, !sessionRecovery.isRecovering, !multiviewMember else {
-            feedStall = LunaFeedStall()
-            return
-        }
-        guard let silence = backend.secondsSinceVideo else { return }
-        let recording = status.isRecording || control.recordPending
-        switch feedStall.tick(
-            silence: silence, now: ProcessInfo.processInfo.systemUptime, recording: recording)
-        {
+    func watchFeed(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let action = feedWatchdog.tick(
+            now: now,
+            hasFreshPicture: { [weak self] in self?.hasFreshRecoveryPicture(since: $0) == true },
+            observe: { [weak self] in self?.feedObservation })
+        switch action {
         case .none: break
         case .requestKeyframe: requestKeyframe(reason: "stall")
         case .restartLive:
-            feedRecovering = true
             ControlLiveLog.line(
-                "feed: \(Int(silence))s without video, restarting live \(feedStall.restarts) of \(LunaFeedStall.maximumRestarts)")
-            Task { [weak self] in
-                try? await self?.backend.restartLive()
-                self?.feedStall.restartFinished()
-                self?.feedRecovering = false
-            }
+                "feed: restarting live \(feedWatchdog.restarts) of \(LunaFeedStall.maximumRestarts)")
         case .escalate:
-            ControlLiveLog.line("feed: \(Int(silence))s without video after \(feedStall.restarts) restarts, session recovery")
-            feedRecovering = false
+            ControlLiveLog.line("feed: no picture after \(feedWatchdog.restarts) restarts, session recovery")
             beginSessionRecovery(reason: "no live video", trigger: .datalinkLost)
         }
+    }
+
+    private var feedObservation: LunaFeedWatchdog.Input? {
+        guard ownsBackend, !multiviewMember, sceneActive, phase == .live,
+            !sessionRecovery.isRecovering, !isBrowsingMedia, !status.inPlayback,
+            let session = lunaSession, session.admitsControl, livePresentationExpected(session.id)
+        else { return nil }
+        return .init(
+            generation: connectGeneration, session: session, videoSilence: backend.secondsSinceVideo,
+            recording: status.isRecording || session.current.recording.value == .recording,
+            recordPending: control.recordPending)
     }
 
     var isLiveVideoStale: Bool {
@@ -944,8 +951,13 @@ final class CameraSession {
         return silence > FeedWatchdog.stallThreshold
     }
 
+    /// Only time spent expecting the live picture counts towards a new stall.
     func resetFeedWatchdog() {
-        feedRecovering = false
+        guard feedObservation != nil else {
+            feedWatchdog.reset()
+            return
+        }
+        feedWatchdog.resume(at: clock.date(), now: ProcessInfo.processInfo.systemUptime)
     }
 
     private func resetLinkHealthMeasurements() {
@@ -1059,39 +1071,21 @@ final class CameraSession {
         // iOS suspends the app in the background: recovery attempts cannot run, and the budget
         // must not count suspended time. The shared episode holds both until the scene is back.
         sceneActive = false
+        feedWatchdog.reset()
         recoveryEpisode.pause()
         recordFeedBreadcrumb(.sceneActivity, detail: "inactive")
         gimbalControlSceneActive = false
         cancelProgrammedMove()
         endGimbalStick(cancelMove: true)
-        if case .live = phase { needsForegroundRecover = true }
     }
 
     func noteSceneBecameActive() {
+        guard !sceneActive else { return }
         sceneActive = true
         recoveryEpisode.resume()
         recordFeedBreadcrumb(.sceneActivity, detail: "active")
         gimbalControlSceneActive = true
-        guard needsForegroundRecover else { return }
-        needsForegroundRecover = false
-        guard !sessionRecovery.isRecovering else { return }
-        guard case .live = phase else {
-            if let id = connectedCamera?.id { reconnect(to: id) }
-            return
-        }
-        // iOS may have suspended the socket. A fresh picture within 3 s means it held.
-        let started = Date()
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            guard let self, case .live = self.phase else { return }
-            if self.hasFreshRecoveryPicture(since: started) { return }
-            if self.hasControlLink {
-                try? await self.backend.restartLive()
-                try? await Task.sleep(for: .seconds(3))
-                if self.hasFreshRecoveryPicture(since: started) { return }
-            }
-            self.beginSessionRecovery(reason: "no picture after foreground", trigger: .softAPLost)
-        }
+        resetFeedWatchdog()
     }
 
     func rejoinSoftAPAfterInternetHop() async {
@@ -1186,8 +1180,8 @@ final class CameraSession {
         case .initialDrop:
             holdsMonitor = true
             endGimbalStick(cancelMove: true)
+            feedWatchdog.reset()
             decoder.flushForRecovery()
-            feedRecovering = false
         case .failedAttempt, .budgetExhausted:
             runTask?.cancel()
             backend.stopScan()

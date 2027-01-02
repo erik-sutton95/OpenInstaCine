@@ -164,6 +164,8 @@ class AppModel(
      */
     val shell = ShellModel(cameras, session.control).also { shell ->
         shell.onSceneActivity = { active ->
+            if (!active) gimbalGamepad.noteBlocked(this)
+            multiview?.tiles?.forEach { it.session.setMotionSceneActive(active) }
             // A borrowed tile session is the stage's; while the stage is open the monitor connects
             // nothing (its system Wi-Fi join prompt pauses and resumes this activity).
             if (resumesConnections) {
@@ -176,6 +178,8 @@ class AppModel(
                 } else {
                     session.noteSceneBecameInactive()
                 }
+            } else {
+                session.setMotionSceneActive(active)
             }
         }
     }
@@ -629,8 +633,14 @@ class AppModel(
     override fun endZoomPinch() = session.endZoomPinch()
     override fun handleGamepadAction(action: GamepadOperatorAction) = session.handleGamepadAction(action)
 
+    internal fun operatorFocusLost() {
+        gimbalGamepad.noteBlocked(this)
+        session.endGimbalStick()
+        multiview?.tiles?.forEach { it.session.endGimbalStick() }
+    }
+
     override fun canDriveGimbalPad(): Boolean =
-        isLive &&
+        isLive && shell.state.value.sceneActive &&
             !operatorSession.locked &&
             shell.state.value.cover == null &&
             !isEditingChrome &&
@@ -657,6 +667,7 @@ class AppModel(
         }
         scope.launch {
             shell.state.map { it.cover }.distinctUntilChanged().collect { cover ->
+                if (cover != null) session.endGimbalStick()
                 if (cover != ShellModel.Cover.MEDIA) { mediaLibrary.close(); session.endMediaBrowse() }
             }
         }
@@ -674,6 +685,7 @@ class AppModel(
     }
 
     override fun disconnect() {
+        session.endGimbalStick()
         focusBoxLocked = false
         // A borrowed Live View's way out is back to its stage; the connection is the stage's.
         multiviewExit?.let { return it() }
@@ -747,6 +759,7 @@ class AppModel(
     }
 
     override fun close() {
+        session.endGimbalStick()
         // A running stream ends before its picture tap closes; neither touches the camera.
         liveStream?.stop()
         cleanPicture?.close()

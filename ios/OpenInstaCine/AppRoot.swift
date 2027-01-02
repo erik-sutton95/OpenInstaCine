@@ -103,7 +103,12 @@ final class AppModel {
             self.assist.inspectorSceneActive = active
             if active { self.session.noteSceneBecameActive() } else { self.session.noteSceneBecameInactive() }
         }
-        if isRoot { liveStream = makeLiveStream() }
+        if isRoot {
+            session.livePresentationExpected = { [weak shell] id in
+                shell?.monitor?.session.id == id && shell?.cover == nil
+            }
+            liveStream = makeLiveStream()
+        }
     }
 
     /// A nearby Luna as the cameras page and pair page have always shown it.
@@ -724,7 +729,9 @@ final class AppModel {
     func beginMediaBrowse() { session.beginMediaBrowse() }
     func endMediaBrowse() { session.endMediaBrowse() }
     func noteMediaCoverChanged(from old: ShellModel.Cover?, to new: ShellModel.Cover?) {
+        session.incidentSettingsCovered = new == .settings
         if old == .media, new != .media { session.endMediaBrowse() }
+        if old != new { session.resetFeedWatchdog() }
     }
     func refreshMedia() { session.refreshMedia() }
 

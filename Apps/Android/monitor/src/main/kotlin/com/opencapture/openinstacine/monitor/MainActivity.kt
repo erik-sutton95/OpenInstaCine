@@ -116,8 +116,8 @@ open class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) return
-        updateSystemBars()
+        if (hasFocus) updateSystemBars()
+        else if (::model.isInitialized) model.operatorFocusLost()
     }
 
     override fun onPause() {
