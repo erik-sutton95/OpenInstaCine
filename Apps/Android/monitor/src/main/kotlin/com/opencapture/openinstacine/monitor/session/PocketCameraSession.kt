@@ -1,5 +1,6 @@
 package com.opencapture.openinstacine.monitor.session
 
+import com.opencapture.opencine.appkit.HeadTrackCamera
 import kotlin.math.roundToInt
 import com.opencapture.opencine.insta360.shell.label
 import android.content.Context
@@ -1267,7 +1268,7 @@ class PocketCameraSession(
         if (!can(CameraCapability.GIMBAL)) return
         anglePollJob?.cancel()
         anglePollJob = scope.launch {
-            pollLunaAngles(active = { teachRepeat.active }) {
+            pollLunaAngles(active = { teachRepeat.active || headDrive != null }) {
                 // A late GET_ANGLE must never calibrate the next connection or epoch.
                 val source = angleSource?.takeIf { it.isCurrent() } ?: programmedMoveSource()
                 val requestedAt = MonotonicInstant.now()
@@ -1413,6 +1414,28 @@ class PocketCameraSession(
                 snapshot.epoch == epoch && snapshot.connection == com.opencapture.opencine.core.ConnectionState.Ready &&
                 snapshot.authority == com.opencapture.opencine.core.ControlAuthority.Owner
         }
+    }
+
+    private var headDrive: TeachRepeatCamera? = null
+    internal val headTrackPose: GimbalWaypoint?
+        get() = angleSource?.takeIf { it.isCurrent() }?.motion?.capabilities?.feedback(teachPose, MonotonicInstant.now())
+
+    internal fun beginHeadTrack(): HeadTrackCamera.Drive? {
+        if (headDrive != null || teachRepeat.active) return null
+        val drive = bindTeachRepeat(teaching = true) ?: return null
+        if (!drive.current) {
+            drive.stop()
+            return null
+        }
+        headDrive = drive
+        return HeadTrackCamera.Drive(
+            feedback = { if (drive.current) headTrackPose else null },
+            aim = { target -> drive.aim(target, null) },
+            stop = {
+                if (headDrive === drive) headDrive = null
+                drive.stop()
+            },
+        )
     }
 
     private fun bindTeachRepeat(teaching: Boolean): TeachRepeatCamera? {
