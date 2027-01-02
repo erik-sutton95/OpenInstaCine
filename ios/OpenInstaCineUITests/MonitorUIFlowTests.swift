@@ -1391,13 +1391,16 @@ final class MonitorUIFlowTests: SharedAppUITestCase {
         capture("playback-assist-cutout-clearance")
         app.buttons["Close LUT"].tap()
         app.buttons["Share clip"].tap()
-        let scroll = app.scrollViews["monitor.share.optionsScroll"]
+        let upcoming = app.staticTexts["monitor.share.upcoming"]
+        XCTAssertTrue(upcoming.waitForExistence(timeout: 5))
+        let destinations = app.scrollViews["monitor.share.destinationScroll"]
+        let scroll = destinations.exists ? destinations : app.scrollViews["monitor.share.optionsScroll"]
+        for _ in 0..<5 where !upcoming.isHittable && scroll.exists { scroll.swipeUp() }
+        XCTAssertTrue(upcoming.isHittable)
         for name in [
             "Google Drive", "Dropbox", "NAS (SMB)", "LucidLink", "Backblaze B2", "Vimeo Review",
         ] {
-            let row = app.descendants(matching: .any)["monitor.share.upcoming.\(name)"].firstMatch
-            for _ in 0..<5 where !row.isHittable { scroll.swipeUp() }
-            XCTAssertTrue(row.exists, name)
+            XCTAssertTrue(upcoming.label.contains(name), name)
         }
         capture("share-upcoming-destinations")
     }

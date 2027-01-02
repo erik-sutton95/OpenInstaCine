@@ -126,30 +126,41 @@ final class MediaLibraryTests: XCTestCase {
             CGSize(width: 3840, height: 2160))
     }
 
-    func testShareFilenameAndExposureMetadata() {
+    func testShareFilenameAndExposureMetadata() throws {
         let file = MediaFile(
             path: "DCIM/DJI_001/DJI_20260814125250_0034_D.MP4",
             thumbPath: "MISC/THM/clip.scr")
+        let lutName = "Auto · D-Log2 → Rec.709"
+        func metadata(_ config: MonitorClipDelivery.Configuration) throws -> MonitorClipDeliveryMetadata {
+            try XCTUnwrap(MonitorClipDelivery.metadata(
+                for: file, configuration: config, lutName: lutName, cameraName: nil, lutExposureStops: -1))
+        }
+
         var config = MonitorClipDelivery.defaultConfiguration()
-        config.bakeLUT = true
+        XCTAssertEqual(MonitorClipDelivery.filename(for: file, configuration: config), file.filename)
+        let asShot = try metadata(config)
+        XCTAssertNil(asShot.lutName)
+        XCTAssertNil(asShot.lutExposureStops)
+
+        config.look = .lut
         config.exportFormat = .mov
         XCTAssertEqual(
             MonitorClipDelivery.filename(for: file, configuration: config),
             "DJI_20260814125250_0034_D.mov")
-        config.bakeLUT = false
-        XCTAssertEqual(MonitorClipDelivery.filename(for: file, configuration: config), file.filename)
-        var exposure = MonitorClipDelivery.defaultConfiguration()
-        XCTAssertTrue(exposure.bakeLUTExposure)
-        let baked = MonitorClipDelivery.metadata(
-            for: file, configuration: exposure, lutName: "Auto · D-Log2 → Rec.709",
-            cameraName: nil, lutExposureStops: -1)
-        XCTAssertEqual(baked?.lutExposureStops, -1)
-        XCTAssertNil(baked?.convertLog)
-        exposure.bakeLUTExposure = false
-        let cubeOnly = MonitorClipDelivery.metadata(
-            for: file, configuration: exposure, lutName: "Auto · D-Log2 → Rec.709",
-            cameraName: nil, lutExposureStops: -1)
-        XCTAssertNil(cubeOnly?.lutExposureStops)
+        XCTAssertTrue(config.bakeLUTExposure)
+        let baked = try metadata(config)
+        XCTAssertEqual(baked.lutName, lutName)
+        XCTAssertEqual(baked.lutExposureStops, -1)
+        XCTAssertNil(baked.convertLog)
+        config.bakeLUTExposure = false
+        let cubeOnly = try metadata(config)
+        XCTAssertEqual(cubeOnly.lutName, lutName)
+        XCTAssertNil(cubeOnly.lutExposureStops)
+
+        config.look = .asShot
+        XCTAssertEqual(
+            MonitorClipDelivery.filename(for: file, configuration: config),
+            "DJI_20260814125250_0034_D.mov", "Turning off the LUT keeps the chosen container")
     }
 
     func testConvertLogExportNamesTheDestinationLog() {
@@ -169,6 +180,11 @@ final class MediaLibraryTests: XCTestCase {
                 for: file, configuration: config, transform: .dLog2ToDLog),
             "DJI_20260814125250_0034_D.dlog.mov")
         config.convertLog = false
+        XCTAssertEqual(
+            MonitorClipDelivery.filename(
+                for: file, configuration: config, transform: .dLogToDLog2),
+            "DJI_20260814125250_0034_D.mov", "Turning off conversion removes only the log suffix")
+        config.keepsSourceFormat = true
         XCTAssertEqual(
             MonitorClipDelivery.filename(
                 for: file, configuration: config, transform: .dLogToDLog2),
