@@ -156,6 +156,7 @@ extension CameraSession {
         // This snapshot uses only the native owner, not the operator's expiring receipt.
         // Already-entered work finishes; its facade publication still belongs to this source.
         guard let target = suppliedTarget ?? lunaSession else { return nil }
+        let enforceOwner = supplied != nil || target.commandOwner != nil
         let source = LunaCommandAdmission(owner: target.commandOwner, isCurrent: { true })
         let admission = supplied ?? operation ?? localAdmission(for: target) { true }
         let epoch = target.current.epoch
@@ -169,9 +170,13 @@ extension CameraSession {
         return Task { @MainActor [weak self] in
             guard let self else { return }
             @MainActor func mayPublish() -> Bool {
-                target === self.lunaSession && generation == self.connectGeneration
-                    && source.source == admission.source && source.admits(target.commandOwner)
-                    && target.current.epoch == epoch && operation?.isCurrent != false
+                guard target === self.lunaSession, generation == self.connectGeneration,
+                    target.current.epoch == epoch, operation?.isCurrent != false
+                else { return false }
+                if enforceOwner {
+                    return source.source == admission.source && source.admits(target.commandOwner)
+                }
+                return true
             }
             guard mayPublish() else { return }
             // A Multiview tile's stage may have stopped admitting changes since this was made.
@@ -180,7 +185,12 @@ extension CameraSession {
                 return
             }
             do {
-                let reply = try await self.sendLuna(request, through: target, admission: admission)
+                let reply: Data
+                if enforceOwner {
+                    reply = try await self.sendLuna(request, through: target, admission: admission)
+                } else {
+                    reply = try await self.sendLuna(request)
+                }
                 guard mayPublish() else { return }
                 ControlLiveLog.line("control: \(name) ok")
                 onSuccess?(reply)
