@@ -29,8 +29,12 @@ final class CameraSession {
     var phase: ConnectionPhase = .idle {
         didSet {
             if oldValue != phase {
-                if phase != .live {
+                if phase == .live {
+                    startPictureProbe()
+                } else {
                     feedWatchdog.reset()
+                    pictureProbe = LunaPictureProbe()
+                    pictureReady = false
                     teachRepeat.cancel()
                 }
                 onChromePublished?()
@@ -95,9 +99,9 @@ final class CameraSession {
     @ObservationIgnored var decoderErrors = 0
     @ObservationIgnored var hasVideoFormat = false
     @ObservationIgnored var nalTypes = ""
-    @ObservationIgnored var lastKeyframeAge = "—"
+    @ObservationIgnored var lastKeyframeAge = "–"
     @ObservationIgnored var incidentSettingsCovered = false
-    var liveFPS = "—"
+    var liveFPS = "–"
     /// Observable mirror of the decoded raster (`HevcDecoder` is not observable).
     private(set) var pictureAspect: CGFloat = LiveChromeMetrics.feedAspect
     private(set) var isVerticalPicture = false
@@ -151,7 +155,13 @@ final class CameraSession {
     @ObservationIgnored var scanTask: Task<Void, Never>?
     @ObservationIgnored var runTask: Task<Void, Never>?
     @ObservationIgnored var connectGeneration = 0 {
-        didSet { feedWatchdog.reset() }
+        didSet {
+            feedWatchdog.reset()
+            pictureProbe = LunaPictureProbe()
+            pictureReady = false
+            pins.ev = nil
+            pins.focus = nil
+        }
     }
     @ObservationIgnored var reconnectTarget: UUID?
     @ObservationIgnored private var descriptors: [UUID: MonitorCamera] = [:]
@@ -194,6 +204,8 @@ final class CameraSession {
     var recoveryDeviceName = ""
     private(set) var feedRecovering = false
     @ObservationIgnored private let feedWatchdog = LunaFeedWatchdog()
+    @ObservationIgnored private var pictureProbe = LunaPictureProbe()
+    private(set) var pictureReady = false
     @ObservationIgnored var livePresentationExpected: (CameraSessionID) -> Bool = { _ in false }
     private(set) var isFeedWarming = true
     /// In-flight photo. A record start or stop in flight is the shared controls' `recordPending`.
@@ -212,6 +224,13 @@ final class CameraSession {
 
     // Luna settings bookkeeping (see LunaShellMapping).
     @ObservationIgnored var lunaSettings = LunaPhotographySettings.empty
+    private(set) var previewColorRecovery: Bool?
+    var previewColorMode: ColorMode {
+        LunaShellMapping.previewColorMode(
+            recording: status.colorMode, recoveryOff: OperatorPrefs.lunaFlatPreview,
+            colorRecovery: previewColorRecovery, photo: status.isPhoto)
+    }
+    var previewTransfer: MonitorTransfer { MonitorTransfer(previewColorMode) }
     @ObservationIgnored var lunaDevice: LunaDeviceStatus?
     @ObservationIgnored var recordStartedAt: Date?
     @ObservationIgnored var pins = LunaControlPins()
@@ -568,6 +587,8 @@ final class CameraSession {
     private func prepareConnection(to camera: FoundCamera, preserveMonitor: Bool) -> Int {
         if cameraPathLease == nil { cameraPathLease = AppDiagnostics.reporting.beginCameraPath() }
         connectGeneration += 1
+        lunaSettings = .empty
+        previewColorRecovery = nil
         LocalVPNNotice.app.noteIfActive()
         LocalNetworkAccess.requestBeforeCameraJoin()
         backend.stopScan()
@@ -620,6 +641,7 @@ final class CameraSession {
         statusStorage = CameraStatus()
         publishStatusNow()
         lunaSettings = .empty
+        previewColorRecovery = nil
         lunaDevice = nil
         recordStartedAt = nil
         pins = LunaControlPins()
@@ -698,11 +720,18 @@ final class CameraSession {
             case .awaitingApproval: phase = .awaitingApproval
             case .readingWiFi: phase = .readingWifiCreds
             case .joiningWiFi: phase = .joiningWifi
-            case .openingVideo: phase = .openingDatalink
+            case .openingVideo:
+                // A borrowed session also receives a new connection through the stage.
+                lunaSettings.colorRecovery = nil
+                previewColorRecovery = nil
+                phase = .openingDatalink
             case .streaming:
+                // The shell needs the control phase to mount its presentation surface.
+                // A replacement may reach streaming without a phase change.
+                if phase == .live { startPictureProbe() }
                 phase = .live
                 isReconnecting = false
-                recordFeedBreadcrumb(.sceneActivity, detail: "live")
+                recordFeedBreadcrumb(.sceneActivity, detail: "starting video")
                 startLinkTicker()
                 startGimbalAnglePoll()
                 syncCameraClock()
@@ -767,7 +796,9 @@ final class CameraSession {
 
     private func applySettings(_ settings: LunaPhotographySettings) {
         if let mode = settings.functionMode, mode != backend.functionMode { return }
+        let previousPreview = previewColorMode
         lunaSettings.merge(settings)
+        previewColorRecovery = lunaSettings.colorRecovery
         let instant = Date.timeIntervalSinceReferenceDate
         if settings.recordResolution != nil || settings.types.contains(LunaPhotographyType.recordResolution.rawValue) {
             if let value = settings.videoResolution {
@@ -809,6 +840,8 @@ final class CameraSession {
         applyCorePresentation(to: &next)
         status = next
         applyDecoderColorScience()
+        // The member's recording profile may settle later on this same report.
+        if multiviewMember || previousPreview != previewColorMode { onPreviewColorApplied?() }
     }
 
     /// After a pending ISO, shutter or WB edit ends: the last Luna readouts plus the Core overlay.
@@ -881,11 +914,14 @@ final class CameraSession {
     /// Scopes / false colour / Auto LUT follow the preview transfer. Luna bakes
     /// Color Recovery into the phone feed, so I-Log recording previews Rec.709
     /// unless the operator has turned Recovery off.
+    func bindPreviewTransfer() {
+        decoder.transferProvider = { [weak self] in self?.previewTransfer }
+        decoder.incomingColorMode = previewColorMode
+    }
+
     func applyDecoderColorScience() {
-        decoder.incomingColorMode = LunaShellMapping.previewColorMode(
-            recording: status.colorMode, recoveryOff: OperatorPrefs.lunaFlatPreview)
+        bindPreviewTransfer()
         decoder.refreshSourceCalibration()
-        onPreviewColorApplied?()
     }
 
     // MARK: - Feed health
@@ -917,10 +953,11 @@ final class CameraSession {
     /// bound: a record start with Color Recovery on can pause the encoder, and a restart mid-take
     /// ended the take (OPENINSTACINE-IOS-S).
     func watchFeed(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        observePicture(now: now)
         let action = feedWatchdog.tick(
             now: now,
             hasFreshPicture: { [weak self] in self?.hasFreshRecoveryPicture(since: $0) == true },
-            observe: { [weak self] in self?.feedObservation })
+            observe: { [weak self] in self?.feedObservation(now: now) })
         switch action {
         case .none: break
         case .requestKeyframe: requestKeyframe(reason: "stall")
@@ -933,7 +970,22 @@ final class CameraSession {
         }
     }
 
-    private var feedObservation: LunaFeedWatchdog.Input? {
+    private func startPictureProbe(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        pictureReady = false
+        isFeedWarming = true
+        pictureProbe.start(generation: connectGeneration, now: now,
+            source: decoder.lastSourceFrameAt, presentation: decoder.monitorPresentedAt)
+    }
+
+    private func observePicture(now: TimeInterval) {
+        pictureProbe.observe(generation: connectGeneration, now: now,
+            source: decoder.lastSourceFrameAt, presentation: decoder.monitorPresentedAt)
+        let ready = pictureProbe.state == .pictureReady
+            && (pictureProbe.silence(at: now) ?? .infinity) <= FeedWatchdog.stallThreshold
+        if pictureReady != ready { pictureReady = ready }
+    }
+
+    private func feedObservation(now: TimeInterval) -> LunaFeedWatchdog.Input? {
         guard ownsBackend, !multiviewMember, sceneActive, phase == .live,
             !sessionRecovery.isRecovering, !isBrowsingMedia, !status.inPlayback,
             let session = lunaSession, session.admitsControl, livePresentationExpected(session.id)
@@ -941,23 +993,25 @@ final class CameraSession {
         return .init(
             generation: connectGeneration, session: session, videoSilence: backend.secondsSinceVideo,
             recording: status.isRecording || session.current.recording.value == .recording,
-            recordPending: control.recordPending)
+            recordPending: control.recordPending, pictureSilence: pictureProbe.silence(at: now))
     }
 
     var isLiveVideoStale: Bool {
         guard case .live = phase else { return false }
         if feedRecovering { return true }
-        guard let silence = backend.secondsSinceVideo else { return decoder.lastPresentedAt != nil }
-        return silence > FeedWatchdog.stallThreshold
+        let age = pictureProbe.silence(at: ProcessInfo.processInfo.systemUptime) ?? 0
+        return max(age, backend.secondsSinceVideo ?? 0) > FeedWatchdog.stallThreshold
     }
 
     /// Only time spent expecting the live picture counts towards a new stall.
     func resetFeedWatchdog() {
-        guard feedObservation != nil else {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard feedObservation(now: now) != nil else {
             feedWatchdog.reset()
             return
         }
-        feedWatchdog.resume(at: clock.date(), now: ProcessInfo.processInfo.systemUptime)
+        startPictureProbe(now: now)
+        feedWatchdog.resume(at: clock.date(), now: now)
     }
 
     private func resetLinkHealthMeasurements() {
@@ -967,7 +1021,7 @@ final class CameraSession {
         consecutiveBadLiveFrames = 0
         lastDecoderErrorCount = 0
         recentCommandFailures = 0
-        liveFPS = "—"
+        liveFPS = "–"
         liveSignalBars = 0
         isFeedWarming = true
         linkTicker?.cancel()
@@ -991,6 +1045,7 @@ final class CameraSession {
     }
 
     private func noteLiveFrame() {
+        observePicture(now: ProcessInfo.processInfo.systemUptime)
         lastGoodFrameAt = Date()
         consecutiveBadLiveFrames = 0
         armFaceAFAfterFirstPicture()
@@ -1027,25 +1082,25 @@ final class CameraSession {
             refreshFeedWarmup()
             return
         }
-        let measured = frameRate.displayFPS
+        let measured = pictureReady ? frameRate.displayFPS : 0
         let label = LiveViewLink.fpsChipLabel(
             connection: phase, recovering: feedRecovering, formattedFPS: frameRate.formatted,
             measuredFPS: measured)
         if label != liveFPS { liveFPS = label }
         let snapshot = CameraLinkHealthScorer.score(currentLinkHealthInputs())
-        let bars = signalBarsFilter.update(score: snapshot.linkHealthScore)
+        let bars = pictureReady ? signalBarsFilter.update(score: snapshot.linkHealthScore) : 0
         if bars != liveSignalBars { liveSignalBars = bars }
         refreshFeedWarmup()
     }
 
     private func refreshFeedWarmup() {
-        if holdsMonitor, decoder.lastPresentedAt != nil {
+        if holdsMonitor, pictureReady {
             if isFeedWarming { isFeedWarming = false }
             return
         }
-        if !isFeedWarming, decoder.lastPresentedAt != nil { return }
+        if !isFeedWarming, pictureReady { return }
         let next = LiveFeedWarmup.isWarming(
-            hasPresentedPicture: decoder.lastPresentedAt != nil,
+            hasPresentedPicture: pictureReady,
             measuredFPS: frameRate.displayFPS,
             rollingIntervals: frameRate.intervalCount,
             recovering: feedRecovering,
@@ -1054,7 +1109,7 @@ final class CameraSession {
     }
 
     private func currentLinkHealthInputs() -> CameraLinkHealthInputs {
-        let measured = frameRate.displayFPS
+        let measured = pictureReady ? frameRate.displayFPS : 0
         return CameraLinkHealthInputs(
             phase: LiveViewLink.cameraLinkPhase(
                 connection: phase, recovering: feedRecovering, measuredFPS: measured),
@@ -1274,7 +1329,7 @@ final class CameraSession {
       decoder: decoder.incidentDecoder(wall: wall),
       lifecycle: FeedIncidentLifecycle(foreground: gimbalControlSceneActive,
                 settingsCovered: incidentSettingsCovered, playbackActive: status.inPlayback || isBrowsingMedia,
-                connected: connectedCamera != nil, liveEstablished: decoder.monitorPresentedAt != nil,
+                connected: connectedCamera != nil, liveEstablished: pictureReady,
                 thermalState: String(ProcessInfo.processInfo.thermalState.rawValue),
                 memoryWarning: DiagnosticCenter.shared.hadRecentMemoryWarning(),
                 lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, sceneActive: gimbalControlSceneActive,

@@ -88,7 +88,13 @@ extension CameraSession {
 
     /// Temporary projection: reported ISO, shutter, WB and recording with pending targets on top.
     func applyCorePresentation(to status: inout CameraStatus) {
+        // The typed settings own manual values. Only Auto needs the optional applied telemetry.
+        let exposure = status.isPhoto
+            ? lunaSettings.stillExposure ?? lunaSettings.videoExposure
+            : lunaSettings.videoExposure ?? lunaSettings.stillExposure
         guard control.snapshot != nil else { return }
+        status.iso = -1
+        status.shutterDenom = -1
         var isoAuto: Bool?
         var shutterAuto: Bool?
         if case .iso(let iso)? = control.shown(.iso) {
@@ -99,6 +105,7 @@ extension CameraSession {
                 isoAuto = false
             case .auto, .autoLimited:
                 status.isoIndex = .auto
+                status.iso = exposure.flatMap { LunaMonitorReadout.appliedISO($0.iso) } ?? -1
                 isoAuto = true
             }
         } else {
@@ -106,16 +113,14 @@ extension CameraSession {
         }
         if case .shutter(let shutter)? = control.shown(.shutter) {
             if case .duration(let seconds) = shutter {
-                // The live readout already shows a reported shutter; only a target replaces it.
-                if control.pending[.shutter] != nil {
-                    status.shutterDenom = Int((1 / seconds.doubleValue).rounded())
-                }
-                shutterAuto = false
-            } else if case .angle = shutter {
-                // The emulated angle is a fixed shutter (Angle preference); only Auto is automatic.
+                status.shutterDenom = LunaMonitorReadout.shutterDenominator(seconds: seconds.doubleValue) ?? -1
                 shutterAuto = false
             } else {
-                shutterAuto = true
+                // The emulated angle is a fixed shutter. Its applied time still comes from telemetry.
+                if case .angle = shutter { shutterAuto = false } else { shutterAuto = true }
+                status.shutterDenom = exposure.flatMap {
+                    LunaMonitorReadout.shutterDenominator(seconds: $0.shutterSeconds)
+                } ?? -1
             }
         }
         if let isoAuto, let shutterAuto {

@@ -16,6 +16,7 @@ struct LunaFeedWatchdogTests {
         var recording = false
         var pending = false
         var silence: TimeInterval? = 600
+        var pictureSilence: TimeInterval?
         var fresh = false
         var sent: [LunaRequest] = []
         var beforeSend: (() -> Void)?
@@ -41,9 +42,59 @@ struct LunaFeedWatchdogTests {
             watchdog.tick(now: seconds, hasFreshPicture: { [unowned self] in $0 == start && fresh }) { [unowned self] in
                 guard expected else { return nil }
                 return .init(generation: generation, session: session, videoSilence: silence,
-                    recording: recording, recordPending: pending)
+                    recording: recording, recordPending: pending, pictureSilence: pictureSilence)
             }
         }
+    }
+
+    @Test func startupWithoutAnyUnitIsBoundedAndAnUncoveredMonitorStartsOver() async {
+        let monitor = Monitor()
+        monitor.silence = nil
+        #expect(monitor.tick(100) == .none)
+        #expect(monitor.tick(103) == .requestKeyframe)
+        #expect(monitor.tick(107) == .restartLive)
+        await monitor.watchdog.restart?.value
+        #expect(monitor.sent.last == LunaProtocol.startLiveRequest)
+        #expect(monitor.tick(131) == .escalate)
+        monitor.expected = false
+        #expect(monitor.tick(132) == .none)
+        monitor.expected = true
+        #expect(monitor.tick(300) == .none)
+    }
+
+    @Test func flowingPacketsCannotHideAFrozenMonitorOrInterruptATake() async {
+        let monitor = Monitor()
+        monitor.silence = 0.1
+        monitor.pictureSilence = 7
+        monitor.pending = true
+        #expect(monitor.tick(7) == .none)
+        monitor.pending = false
+        #expect(monitor.tick(8) == .restartLive)
+        monitor.pictureSilence = 0
+        await monitor.watchdog.restart?.value
+        #expect(monitor.sent.isEmpty)
+        monitor.pictureSilence = 31
+        #expect(monitor.tick(39) == .escalate)
+    }
+
+    @Test func pictureProofRequiresBothClocksToAdvanceInTheCurrentGeneration() {
+        var probe = LunaPictureProbe()
+        let old = Date(timeIntervalSinceReferenceDate: 3)
+        let next = old.addingTimeInterval(1)
+        #expect(probe.state == .controlReady)
+        probe.start(generation: 2, now: 100, source: old, presentation: old)
+        probe.observe(generation: 1, now: 101, source: next, presentation: next)
+        probe.observe(generation: 2, now: 102, source: old, presentation: next)
+        probe.observe(generation: 2, now: 103, source: next, presentation: old)
+        #expect(probe.state == .startingVideo)
+        #expect(probe.silence(at: 104) == 4)
+        probe.observe(generation: 2, now: 105, source: next, presentation: next)
+        #expect(probe.state == .pictureReady)
+        probe.observe(generation: 2, now: 110, source: next, presentation: old)
+        #expect(probe.silence(at: 111) == 6)
+        probe.start(generation: 3, now: 115, source: next, presentation: next)
+        #expect(probe.state == .startingVideo)
+        #expect(probe.silence(at: 116) == 1)
     }
 
     @Test(arguments: [false, true])

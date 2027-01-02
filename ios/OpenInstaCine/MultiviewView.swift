@@ -129,7 +129,7 @@ private struct MultiviewTilePicture: View {
                 let ratio = tile.session.pictureAspect
                 VideoView(
                     decoder: tile.session.decoder, effects: tile.effects, sampleBus: tile.samples,
-                    transfer: tile.session.status.monitorTransfer)
+                    transfer: tile.session.previewTransfer)
                     .frame(
                         width: fill ? max(picture.size.width, picture.size.height * ratio) : picture.size.width,
                         height: fill ? max(picture.size.height, picture.size.width / ratio) : picture.size.height

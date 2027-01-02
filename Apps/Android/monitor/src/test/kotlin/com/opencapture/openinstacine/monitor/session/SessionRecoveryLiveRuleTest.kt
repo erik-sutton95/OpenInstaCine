@@ -8,11 +8,12 @@ import kotlin.test.assertTrue
 class SessionRecoveryLiveRuleTest {
     @Test
     fun aLivePictureOutsideTheEpisodeRetiresTheWaitingCard() {
-        assertTrue(PocketCameraSession.retiresRecoveryOnLive(episodeRunning = false))
+        assertTrue(PocketCameraSession.retiresRecoveryOnLive(episodeRunning = false, currentPicture = true))
+        assertFalse(PocketCameraSession.retiresRecoveryOnLive(episodeRunning = false, currentPicture = false))
     }
 
     @Test
     fun aRunningEpisodePublishesItsOwnRecovery() {
-        assertFalse(PocketCameraSession.retiresRecoveryOnLive(episodeRunning = true))
+        assertFalse(PocketCameraSession.retiresRecoveryOnLive(episodeRunning = true, currentPicture = true))
     }
 }

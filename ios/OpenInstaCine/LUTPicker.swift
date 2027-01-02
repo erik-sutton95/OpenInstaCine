@@ -21,7 +21,7 @@ struct LUTPicker: View {
 
     private var context: LUTPickerContext {
         LUTPickerContext(
-            colorMode: model.session.status.colorMode,
+            colorMode: model.monitorColorMode,
             isPhoto: model.session.status.isPhoto,
             inPlayback: model.session.status.inPlayback,
             family: model.session.bodyFamily,

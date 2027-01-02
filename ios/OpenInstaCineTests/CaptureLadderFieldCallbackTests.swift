@@ -21,6 +21,7 @@ final class CaptureLadderFieldCallbackTests: XCTestCase {
         status.expoMode = .manual
         status.iso = 200
         status.isoIndex = .iso200
+        status.shutterDenom = 60
         status.whiteBalance = .custom(kelvin: 4000, tint: 0)
         status.whiteBalanceKelvin = 4000
         status.whiteBalanceTint = 0

@@ -126,7 +126,7 @@ class AppModel(
         cleanPicture?.let { LiveStreaming.coordinator(appContext, session, it, scope) }?.also { stream ->
             // Eligibility and quality follow the connection and the decoded picture.
             scope.launch {
-                combine(session.phaseFlow, session.decoder.hasPicture, session.decoder.isVerticalPicture) { _, _, _ -> }
+                combine(session.phaseFlow, session.videoState, session.decoder.isVerticalPicture) { _, _, _ -> }
                     .collect { stream.refresh() }
             }
         }
@@ -174,7 +174,7 @@ class AppModel(
                     // IA-320: returning to the app retries a failed saved connect as the baseline did,
                     // through the shared model so the card shows the attempt instead of the backend
                     // joining invisibly outside it.
-                    cameras.retryCurrentFailures()
+                    if (!session.isFeedRecovering && !session.isSessionRecoveryRunning) cameras.retryCurrentFailures()
                 } else {
                     session.noteSceneBecameInactive()
                 }
@@ -667,6 +667,7 @@ class AppModel(
         }
         scope.launch {
             shell.state.map { it.cover }.distinctUntilChanged().collect { cover ->
+                session.presentationExpected = cover == null
                 if (cover != null) session.endGimbalStick()
                 if (cover != ShellModel.Cover.MEDIA) { mediaLibrary.close(); session.endMediaBrowse() }
             }

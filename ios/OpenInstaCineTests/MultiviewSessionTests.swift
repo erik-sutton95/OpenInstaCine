@@ -53,6 +53,38 @@ final class MultiviewSessionTests: XCTestCase {
         XCTAssertEqual(stage.tiles[0].backend.stationHostsInUse?(), ["192.168.1.31", "192.168.1.32"])
     }
 
+    func testRepeatedRootAndBorrowedModelsReleaseTheirCameraOwners() {
+        let tile = session().tiles[0]
+        for _ in 0..<4 {
+            weak var rootCameras: CamerasModel?
+            weak var borrowedCameras: CamerasModel?
+            weak var borrowedModel: AppModel?
+            autoreleasepool {
+                let root = AppModel()
+                rootCameras = root.cameras
+                let borrowed = AppModel(session: tile.session)
+                borrowedCameras = borrowed.cameras
+                borrowedModel = borrowed
+                XCTAssertNil(borrowed.integration)
+                XCTAssertFalse(borrowed.cameras.scanning)
+                XCTAssertTrue(borrowed.session === tile.session)
+            }
+            XCTAssertNil(rootCameras)
+            XCTAssertNil(borrowedCameras)
+            XCTAssertNil(borrowedModel)
+        }
+    }
+
+    func testCameraRecoveryOverridesTheFallbackForBothPreviewPaths() {
+        for recovery in [true, false] {
+            let mode = LunaShellMapping.previewColorMode(
+                recording: .iLog, recoveryOff: recovery, colorRecovery: recovery)
+            let profile = MultiviewSession.previewProfile("I-Log", flat: recovery, colorRecovery: recovery)
+            XCTAssertEqual(mode, recovery ? .normal : .iLog)
+            XCTAssertEqual(profile, recovery ? "Standard" : "I-Log")
+        }
+    }
+
     func testAutoLUTFollowsWhatThePreviewCarries() {
         // Live View's rule: an I-Log recording previews graded unless the operator says Color
         // Recovery is off (the flat I-Log preview); only a flat preview gets the conversion.

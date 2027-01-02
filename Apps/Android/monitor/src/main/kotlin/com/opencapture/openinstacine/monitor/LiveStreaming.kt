@@ -6,7 +6,6 @@ import com.opencapture.opencine.appkitnative.LiveStreamCoordinator
 import com.opencapture.opencine.appkitnative.LiveStreamSource
 import com.opencapture.opencine.insta360.luna.LunaBackend
 import com.opencapture.opencine.insta360.luna.LunaRoute
-import com.opencapture.opencine.insta360.shell.ConnectionPhase
 import com.opencapture.opencine.runtime.MonitorCleanPictureTap
 import com.opencapture.opencine.streaming.StreamConnectionRoute
 import com.opencapture.openinstacine.monitor.session.PocketCameraSession
@@ -49,11 +48,11 @@ internal object LiveStreaming {
         return LiveStreamComposition.coordinator(
             context, preferencesFile = storage, keystoreAlias = storage, cleanPicture = cleanPicture,
             route = {
-                route(session.phase == ConnectionPhase.LIVE && session.connectedCamera != null,
+                route(session.hasLivePicture && session.connectedCamera != null,
                     session.requestedRoute, session.cameraHost)
             },
             source = {
-                source(session.decoder.hasPicture.value, session.decoder.pictureWidth, session.decoder.pictureHeight)
+                source(session.hasLivePicture, session.decoder.pictureWidth, session.decoder.pictureHeight)
             },
             scope = scope,
         )

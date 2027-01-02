@@ -48,7 +48,10 @@ final class MultiviewSession {
             session.multiviewMember = true
             link = LunaMemberLink(
                 port: backend, conversion: MultiviewSession.conversion,
-                preview: { MultiviewSession.previewProfile($0, flat: OperatorPrefs.lunaFlatPreview) })
+                preview: { [weak session] recorded in
+                    MultiviewSession.previewProfile(recorded, flat: OperatorPrefs.lunaFlatPreview,
+                        colorRecovery: session?.previewColorRecovery, photo: session?.status.isPhoto == true)
+                })
             session.control.bind(link.session)
             configureSession()
             // Pocket re-grades when the camera reports its color: the same preview rule as Live View.
@@ -72,7 +75,8 @@ final class MultiviewSession {
 
         /// Re-grades the picture when what it carries changed, while no Live View borrows it.
         func followReportedColor() {
-            guard liveModel == nil, link.autoLUT != gradedFor else { return }
+            if let liveModel { liveModel.syncLiveMonitorColor(); return }
+            guard link.autoLUT != gradedFor else { return }
             updateLUT()
         }
 
@@ -91,7 +95,7 @@ final class MultiviewSession {
             gradedFor = source
             effects = next
             session.decoder.effects = next
-            session.decoder.adoptIncomingTransfer(session.status.monitorTransfer)
+            session.bindPreviewTransfer()
             if next.needsGPUFeed { session.decoder.unlockHardwareDecoder() }
         }
 
@@ -125,8 +129,13 @@ final class MultiviewSession {
     /// (`LunaShellMapping.previewColorMode`). Color Recovery bakes Rec.709 into an I-Log recording's
     /// phone feed unless the operator says it is off (Settings' flat I-Log preview), so only a flat
     /// preview is graded and an already graded one never twice.
-    static func previewProfile(_ recorded: String, flat: Bool) -> String {
-        recorded == LunaColorMode.iLog.label && !flat ? LunaColorMode.standard.label : recorded
+    static func previewProfile(
+        _ recorded: String, flat: Bool, colorRecovery: Bool? = nil, photo: Bool = false
+    ) -> String {
+        guard recorded == LunaColorMode.iLog.label else { return recorded }
+        let mode = LunaShellMapping.previewColorMode(
+            recording: .iLog, recoveryOff: flat, colorRecovery: colorRecovery, photo: photo)
+        return mode == .iLog ? recorded : LunaColorMode.standard.label
     }
 
     let tiles: [Tile]

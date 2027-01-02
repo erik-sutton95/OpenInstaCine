@@ -74,7 +74,7 @@ struct LinkExperience: View {
         }
         .onChange(of: scenePhase) { _, phase in
             // Back from Settings after Bluetooth was off or not allowed: look again.
-            if phase == .active { model.integration.retryDiscovery() }
+            if phase == .active { model.integration?.retryDiscovery() }
         }
     }
 }
@@ -128,7 +128,7 @@ extension AppModel {
     func pairingFlow() -> IntegrationPairingFlow {
         let wizard = pairingWizard()
         let done = { [weak self] in self?.shell.endPairing() ?? () }
-        let rescan = { [weak self] in self?.integration.retryDiscovery() ?? () }
+        let rescan = { [weak self] in self?.integration?.retryDiscovery() ?? () }
         #if targetEnvironment(macCatalyst)
             return wizard.flow(
                 cameras, host: .mac, stationNetwork: cameraNetwork.network,

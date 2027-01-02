@@ -108,6 +108,23 @@ extension CameraSession {
         try await session.control(request, admission: admission, timeout: timeout)
     }
 
+    /// Capture the source before a drum edit can be delayed. The native send checks this
+    /// on the main actor immediately before the first byte enters the transport.
+    private func localAdmission(
+        for target: LunaCameraSession, current: @escaping @MainActor @Sendable () -> Bool
+    ) -> LunaCommandAdmission {
+        let epoch = target.current.epoch
+        let generation = connectGeneration
+        return LunaCommandAdmission(owner: target.commandOwner) { [weak self, weak target] in
+            MainActor.assumeIsolated {
+                guard let self, let target, self.lunaSession === target, target.current.epoch == epoch,
+                    self.connectGeneration == generation, self.phase == .live, self.admitsMultiviewControl
+                else { return false }
+                return current()
+            }
+        }
+    }
+
     /// Sends one Luna request off the main flow. Failure reverts through `onFail`.
     func sendControl(
         _ name: String, _ build: () throws -> LunaRequest, refresh: Bool = true,
@@ -130,15 +147,20 @@ extension CameraSession {
 
     @discardableResult
     private func sendControl(
-        _ name: String, _ build: () throws -> LunaRequest, through target: LunaCameraSession?,
-        suppliedAdmission admission: LunaCommandAdmission?, refresh: Bool = true,
+        _ name: String, _ build: () throws -> LunaRequest, through suppliedTarget: LunaCameraSession?,
+        suppliedAdmission supplied: LunaCommandAdmission? = nil, refresh: Bool = true,
+        operation: LunaCommandAdmission? = nil,
         onFail: (@MainActor () -> Void)? = nil, onSuccess: (@MainActor (Data) -> Void)? = nil,
         onUnsent: (@MainActor () -> Void)? = nil
     ) -> Task<Void, Never>? {
         // This snapshot uses only the native owner, not the operator's expiring receipt.
         // Already-entered work finishes; its facade publication still belongs to this source.
-        let source = target.map { LunaCommandAdmission(owner: $0.commandOwner, isCurrent: { true }) }
-        let epoch = target?.current.epoch
+        guard let target = suppliedTarget ?? lunaSession else { return nil }
+        let enforceOwner = supplied != nil || target.commandOwner != nil
+        let source = LunaCommandAdmission(owner: target.commandOwner, isCurrent: { true })
+        let admission = supplied ?? operation ?? localAdmission(for: target) { true }
+        let epoch = target.current.epoch
+        let generation = connectGeneration
         let request: LunaRequest
         do { request = try build() } catch {
             controlNote = "\(name): \(error.localizedDescription)"
@@ -148,10 +170,15 @@ extension CameraSession {
         return Task { @MainActor [weak self] in
             guard let self else { return }
             @MainActor func mayPublish() -> Bool {
-                guard let admission else { return true }
-                return target === self.lunaSession && source?.source == admission.source
-                    && source?.admits(target?.commandOwner) == true && target?.current.epoch == epoch
+                guard target === self.lunaSession, generation == self.connectGeneration,
+                    target.current.epoch == epoch, operation?.isCurrent != false
+                else { return false }
+                if enforceOwner {
+                    return source.source == admission.source && source.admits(target.commandOwner)
+                }
+                return true
             }
+            guard mayPublish() else { return }
             // A Multiview tile's stage may have stopped admitting changes since this was made.
             guard self.admitsMultiviewControl else {
                 if let onUnsent { onUnsent() } else { onFail?() }
@@ -159,8 +186,7 @@ extension CameraSession {
             }
             do {
                 let reply: Data
-                if let admission {
-                    guard let target else { throw LunaCommandAdmissionError.expired }
+                if enforceOwner {
                     reply = try await self.sendLuna(request, through: target, admission: admission)
                 } else {
                     reply = try await self.sendLuna(request)
@@ -171,13 +197,11 @@ extension CameraSession {
                 // A success callback may synchronously replace the producer too.
                 guard mayPublish() else { return }
                 if refresh {
-                    if admission != nil, let target, let source, let epoch {
-                        self.scheduleSettingsRefresh(through: target, source: source, epoch: epoch)
-                    } else { self.scheduleSettingsRefresh() }
+                    self.scheduleSettingsRefresh(through: target, source: source, epoch: epoch)
                 }
             } catch {
                 guard mayPublish() else { return }
-                if error is LunaCommandAdmissionError, admission != nil {
+                if error is LunaCommandAdmissionError {
                     if let onUnsent { onUnsent() } else { onFail?() }
                     return
                 }
@@ -305,13 +329,17 @@ extension CameraSession {
     // MARK: - Exposure
 
     func setEv(_ ev: EvComp) {
-        guard canSendControl else { return }
-        pins.ev = CameraValuePin(ev, now: pinNow)
+        guard canSendControl, let target = lunaSession else { return }
+        let pin = CameraValuePin(ev, now: pinNow)
+        pins.ev = pin
         status.evComp = ev
         let mode = backend.functionMode
+        let operation = localAdmission(for: target) { [weak self] in self?.pins.ev?.id == pin.id }
         exposureCoalescer.submit(key: "ev") { [weak self] in
-            self?.sendControl(
+            guard let self, operation.isCurrent else { return }
+            self.sendControl(
                 "EV \(ev.label)", { try LunaProtocol.setExposureBias(Double(ev.thirds) / 3, functionMode: mode) },
+                through: target, operation: operation,
                 onFail: { [weak self] in self?.pins.ev = nil })
         }
     }
@@ -398,24 +426,25 @@ extension CameraSession {
             controlNote = "\(option.label) is not offered by this camera."
             return
         }
-        pins.focus = CameraValuePin(option, now: pinNow, settle: 3)
+        guard let target = lunaSession else { return }
+        let pin = CameraValuePin(option, now: pinNow, settle: 3)
+        pins.focus = pin
         status.focusMode = option.focusMode
         status.focusTrack = option.track
+        let operation = localAdmission(for: target) { [weak self] in self?.pins.focus?.id == pin.id }
         if af == .single || af == .continuous {
-            guard let common = backend.session else {
-                pins.focus = nil
-                return
-            }
             let focus: OpenCineCore.FocusMode = af == .single ? .single : .continuous
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                if !(await submitLens(.focusMode(focus), through: common)) { pins.focus = nil }
+                guard let self, operation.isCurrent else { return }
+                let applied = await submitLens(.focusMode(focus), through: target, operation: operation)
+                if !applied, operation.isCurrent { pins.focus = nil }
             }
             return
         }
         let mode = backend.functionMode
         sendControl(
             "Focus \(option.chip)", { try LunaProtocol.setAFMode(af, functionMode: mode) },
+            through: target, operation: operation,
             onFail: { [weak self] in self?.pins.focus = nil })
     }
 
@@ -765,9 +794,11 @@ extension CameraSession {
     /// Product Showcase stays on the integration-owned extension above.
     private func submitLens(
         _ value: OpenCineCore.SettingValue, through session: LunaCameraSession? = nil,
-        admission: LunaCommandAdmission? = nil, quietWhenUnanswered: Bool = false
+        admission supplied: LunaCommandAdmission? = nil, operation: LunaCommandAdmission? = nil,
+        quietWhenUnanswered: Bool = false
     ) async -> Bool {
         guard let common = session ?? backend.session else { return false }
+        let admission = supplied ?? operation
         let source = admission.map { _ in LunaCommandAdmission(owner: common.commandOwner, isCurrent: { true }) }
         let epoch = common.current.epoch
         let command = CameraCommand(.set(value), preconditions: CommandPreconditions(common.current))
@@ -779,7 +810,7 @@ extension CameraSession {
             receipt = await common.submit(command)
         }
         if let admission {
-            guard lunaSession === common, source?.source == admission.source,
+            guard operation?.isCurrent != false, lunaSession === common, source?.source == admission.source,
                 source?.admits(common.commandOwner) == true, common.current.epoch == epoch
             else { return false }
         }

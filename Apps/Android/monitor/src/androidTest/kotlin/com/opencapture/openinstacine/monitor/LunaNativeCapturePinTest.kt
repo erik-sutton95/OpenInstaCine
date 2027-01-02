@@ -15,6 +15,7 @@ import com.opencapture.opencine.core.OperationID
 import com.opencapture.opencine.core.RecordingState
 import com.opencapture.opencine.core.SessionCloseReason
 import com.opencapture.opencine.insta360.shell.CameraColorProfile
+import com.opencapture.opencine.insta360.shell.CameraFocusMode
 import com.opencapture.opencine.insta360.shell.CameraReadout
 import com.opencapture.opencine.insta360.shell.CameraRecordFormat
 import com.opencapture.opencine.insta360.shell.CameraShootingMode
@@ -35,6 +36,12 @@ class LunaNativeCapturePinTest {
         val formats = mutableListOf<CompletableDeferred<Boolean>>()
         val colors = mutableListOf<CompletableDeferred<Boolean>>()
         val meters = mutableListOf<CompletableDeferred<Boolean>>()
+        val bias = mutableListOf<CompletableDeferred<Boolean>>()
+        val focus = mutableListOf<CompletableDeferred<Boolean>>()
+        override suspend fun setExposureBias(thirds: Int): Boolean =
+            CompletableDeferred<Boolean>().also(bias::add).await()
+        override suspend fun setFocusMode(mode: CameraFocusMode): Boolean =
+            CompletableDeferred<Boolean>().also(focus::add).await()
         override suspend fun setRecordFormat(id: Long): Boolean =
             CompletableDeferred<Boolean>().also(formats::add).await()
         override suspend fun setColorProfile(profile: CameraColorProfile): Boolean =
@@ -101,6 +108,41 @@ class LunaNativeCapturePinTest {
     private fun shown(format: CameraRecordFormat?, color: CameraColorProfile?) = onMain {
         assertEquals(format, facade.nativeFormat.value)
         assertEquals(color, facade.nativeColor.value)
+    }
+
+    @Test fun delayedEditsKeepTheNewPinsAndDoNotPublishAnOlderFailure() {
+        onMain { facade.setEv(2); facade.setFocusMode(true) }
+        assertTrue(waitUntil { backend.bias.size == 1 && backend.focus.size == 1 })
+        onMain {
+            facade.setEv(2)
+            facade.setFocusMode(true)
+            facade.presentControlNote("Latest edit")
+            backend.bias.single().complete(false)
+            backend.focus.single().complete(false)
+        }
+        assertTrue(waitUntil { backend.bias.size == 2 && backend.focus.size == 2 })
+        onMain {
+            assertEquals("Latest edit", facade.controlNote.value)
+            backend.bias.last().complete(true)
+            backend.focus.last().complete(true)
+        }
+    }
+
+    @Test fun coalescedEditsCannotCrossAnEpochOrCameraChange() {
+        onMain {
+            facade.setEv(2)
+            core.snapshots.value = core.snapshots.value.copy(epoch = core.snapshots.value.epoch.next())
+            facade.setFocusMode(true)
+        }
+        assertTrue(waitUntil { backend.focus.size == 1 })
+        onMain {
+            assertTrue(backend.bias.isEmpty())
+            facade.presentControlNote("New camera")
+            backend.frameGeneration = 2
+            backend.focus.single().complete(false)
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        assertEquals("New camera", facade.controlNote.value)
     }
 
     @Test fun sameSourceFormatABAFailureCannotRollbackTheLatestChoice() {

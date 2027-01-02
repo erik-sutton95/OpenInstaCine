@@ -168,7 +168,7 @@
             }
             func str(_ key: String) -> String? { cmd[key] as? String }
             switch name {
-            case "scan": model.integration.retryDiscovery()
+            case "scan": model.integration?.retryDiscovery()
             case "connectFirst":
                 if let sighting = model.cameras.nearby.first {
                     model.cameras.connect(sighting)
