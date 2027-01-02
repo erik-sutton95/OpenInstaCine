@@ -514,7 +514,7 @@ final class ShutterAngleFormatRematchTests: XCTestCase {
         defer { (OperatorPrefs.shutterUsesAngle, OperatorPrefs.shutterAngleDegrees) = (usesAngle, degrees) }
         (OperatorPrefs.shutterUsesAngle, OperatorPrefs.shutterAngleDegrees) = (true, 180)
         let camera = FakeLuna()
-        let luna = camera.connectedSession()
+        let luna = camera.connectedSession(admittedSends: true)
         let shell = OpenInstaCine.CameraSession(backend: AppModel.makeBackend(), borrowing: HevcDecoder())
         shell.lunaSessionOverride = luna
         defer { retireFixture(camera, shell: shell) }
