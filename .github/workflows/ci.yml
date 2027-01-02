@@ -139,6 +139,8 @@ jobs:
               - 'Sources/**'
               - 'Tests/**'
               - 'ios/**'
+              - 'macos/**'
+              - 'scripts/macos-build.sh'
               - 'Package.swift'
               - 'opencine-pins.txt'
               - 'scripts/checkout-opencine.sh'
@@ -259,6 +261,11 @@ jobs:
             -destination "platform=iOS Simulator,id=$device_id" -derivedDataPath ~/ci-dd \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/native-ios/OpenInstaCine.xcresult" \
             -only-testing:OpenInstaCineTests "-skip-testing:OpenInstaCineTests/$SKIP" test-without-building
+      # Reuse the generated project and package checkout after handing off the simulator products.
+      - name: Build the unsigned Mac Catalyst app
+        run: |
+          MACOS_DERIVED_DATA_PATH="$HOME/ci-dd" ./scripts/macos-build.sh CODE_SIGNING_ALLOWED=NO \
+            -skipMacroValidation -skipPackagePluginValidation COMPILATION_CACHE_ENABLE_CACHING=YES ONLY_ACTIVE_ARCH=YES
       # Per-suite timing for the package tests and the iOS unit tests, in the job summary and the log.
       # Reporting never decides the verdict; the meta job tests the script.
       - name: Summarize test timing
@@ -416,18 +423,16 @@ jobs:
     # swift-sdk needs libxml2.so.2; ubuntu-latest (26.04) no longer ships it.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # Three Gradle invocations on parallel runners instead of one serial step. Together they
-    # schedule exactly the task graph of the former single step (docs/ci.md); each stages the
-    # Swift core itself. The gate sees one `android` result: failure if any part fails, so every
-    # part stays required.
+    # Each runner stages the Swift core. The gate fails if any matrix part fails.
     strategy:
       fail-fast: false
       matrix:
         include:
           - part: JVM tests
             tasks: :monitor:testDebugUnitTest
-          - part: debug build and lint
-            tasks: :app:assembleDebug :app:lintDebug :monitor:lintDebug
+          # Compile both instrumentation suites without running opt-in camera tests on CI.
+          - part: debug build, instrumentation APKs and lint
+            tasks: :app:assembleDebug :app:assembleDebugAndroidTest :monitor:assembleDebugAndroidTest :app:lintDebug :monitor:lintDebug
           # R8 only runs in the release bundle, and :app:verifyReleaseComponentRegistrars
           # (OpenCine's dex check) fails when it strips the ML Kit ComponentRegistrar
           # constructors (OPENINSTACINE-ANDROID-1). Unsigned without the Play keystore.
